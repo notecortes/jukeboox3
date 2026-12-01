@@ -1,0 +1,260 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "aura box",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.PauseIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ResumeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NextIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.PreviousIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ShuffleOnIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        },
+        {
+          "name": "PlayMusicIntent",
+          "slots": [
+            {
+              "name": "Query",
+              "type": "AMAZON.SearchQuery"
+            },
+            {
+              "name": "Artist",
+              "type": "AMAZON.MusicGroup"
+            },
+            {
+              "name": "Target",
+              "type": "TARGET_DEVICE"
+            }
+          ],
+          "samples": [
+            "pon {Query}",
+            "pon {Query} en {Target}",
+            "reproduce {Query}",
+            "reproduce {Query} en {Target}",
+            "quiero escuchar {Query}",
+            "quiero escuchar {Query} en {Target}",
+            "pon a {Artist}",
+            "pon a {Artist} en {Target}",
+            "pon música de {Artist}",
+            "pon música de {Artist} en {Target}"
+          ]
+        },
+        {
+          "name": "SmartMixIntent",
+          "slots": [
+            {
+              "name": "Artist",
+              "type": "AMAZON.SearchQuery"
+            },
+            {
+              "name": "Target",
+              "type": "TARGET_DEVICE"
+            }
+          ],
+          "samples": [
+            "smart mix de {Artist}",
+            "smart mix de {Artist} en {Target}",
+            "crea un smart mix de {Artist}",
+            "crea un smart mix de {Artist} en {Target}",
+            "pon un mix de {Artist}",
+            "pon un mix de {Artist} en {Target}",
+            "pon radio de artista {Artist}",
+            "pon radio de artista {Artist} en {Target}"
+          ]
+        },
+        {
+          "name": "PlayRadioIntent",
+          "slots": [
+            {
+              "name": "Station",
+              "type": "AMAZON.SearchQuery"
+            },
+            {
+              "name": "Target",
+              "type": "TARGET_DEVICE"
+            }
+          ],
+          "samples": [
+            "pon la radio {Station}",
+            "pon la radio {Station} en {Target}",
+            "pon la emisora {Station}",
+            "pon la emisora {Station} en {Target}",
+            "sintoniza {Station}",
+            "sintoniza {Station} en {Target}"
+          ]
+        },
+        {
+          "name": "PlayPlaylistIntent",
+          "slots": [
+            {
+              "name": "Playlist",
+              "type": "AMAZON.SearchQuery"
+            },
+            {
+              "name": "Target",
+              "type": "TARGET_DEVICE"
+            }
+          ],
+          "samples": [
+            "pon la playlist {Playlist}",
+            "pon la playlist {Playlist} en {Target}",
+            "reproduce la lista {Playlist}",
+            "reproduce la lista {Playlist} en {Target}",
+            "pon mi lista {Playlist}",
+            "pon mi lista {Playlist} en {Target}"
+          ]
+        },
+        {
+          "name": "PlayFavoritesIntent",
+          "slots": [
+            {
+              "name": "Target",
+              "type": "TARGET_DEVICE"
+            }
+          ],
+          "samples": [
+            "pon mis favoritas",
+            "pon mis favoritas en {Target}",
+            "reproduce mis canciones favoritas",
+            "reproduce mis canciones favoritas en {Target}",
+            "pon favoritos",
+            "pon favoritos en {Target}"
+          ]
+        },
+        {
+          "name": "SwitchOutputIntent",
+          "slots": [
+            {
+              "name": "Target",
+              "type": "TARGET_DEVICE"
+            }
+          ],
+          "samples": [
+            "cambia la música a {Target}",
+            "pasa la música a {Target}",
+            "manda la música a {Target}",
+            "cambia la salida a {Target}",
+            "suena en {Target}",
+            "ponlo en {Target}"
+          ]
+        },
+        {
+          "name": "SetVolumeIntent",
+          "slots": [
+            {
+              "name": "Volume",
+              "type": "AMAZON.NUMBER"
+            }
+          ],
+          "samples": [
+            "pon el volumen al {Volume}",
+            "volumen al {Volume}",
+            "pon la música al {Volume}",
+            "ajusta el volumen a {Volume}"
+          ]
+        },
+        {
+          "name": "VolumeUpIntent",
+          "slots": [],
+          "samples": [
+            "sube el volumen",
+            "más alto",
+            "sube la música"
+          ]
+        },
+        {
+          "name": "VolumeDownIntent",
+          "slots": [],
+          "samples": [
+            "baja el volumen",
+            "más bajo",
+            "baja la música"
+          ]
+        },
+        {
+          "name": "WhatsPlayingIntent",
+          "slots": [],
+          "samples": [
+            "qué está sonando",
+            "qué suena ahora",
+            "qué canción es esta",
+            "dime qué está sonando"
+          ]
+        }
+      ],
+      "types": [
+        {
+          "name": "TARGET_DEVICE",
+          "values": [
+            {
+              "id": "alexa",
+              "name": {
+                "value": "alexa",
+                "synonyms": [
+                  "echo",
+                  "echo dot",
+                  "el echo",
+                  "el echo dot",
+                  "este altavoz",
+                  "el altavoz",
+                  "aquí"
+                ]
+              }
+            },
+            {
+              "id": "pi",
+              "name": {
+                "value": "raspberry",
+                "synonyms": [
+                  "raspberry pi",
+                  "la raspberry",
+                  "la raspberry pi",
+                  "la pi",
+                  "el equipo",
+                  "el ampli",
+                  "el amplificador",
+                  "la cadena",
+                  "el salón",
+                  "aurabox"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

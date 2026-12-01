@@ -55,13 +55,18 @@ func isLocalOrInternalHostname(host string) bool {
 
 // NewSafeExternalHTTPClient crea un cliente HTTP seguro anti-SSRF/DNS-rebinding para consultar APIs y feeds externos.
 func NewSafeExternalHTTPClient(timeout time.Duration) *http.Client {
-	return newSafeExternalHTTPClient(timeout)
+	return newSafeExternalHTTPClient(timeout, timeout)
+}
+
+// NewSafeExternalStreamClient crea un cliente HTTP seguro anti-SSRF sin corte por duración total para streams continuos de radio.
+func NewSafeExternalStreamClient(dialTimeout time.Duration) *http.Client {
+	return newSafeExternalHTTPClient(dialTimeout, 0)
 }
 
 // newSafeExternalHTTPClient crea un cliente HTTP con verificación de IP tras DNS (anti-SSRF/rebinding) y límite de redirecciones.
-func newSafeExternalHTTPClient(timeout time.Duration) *http.Client {
+func newSafeExternalHTTPClient(dialTimeout, totalTimeout time.Duration) *http.Client {
 	dialer := &net.Dialer{
-		Timeout:   timeout,
+		Timeout:   dialTimeout,
 		KeepAlive: 15 * time.Second,
 		Control: func(_, address string, _ syscall.RawConn) error {
 			host, _, err := net.SplitHostPort(address)
@@ -82,11 +87,12 @@ func newSafeExternalHTTPClient(timeout time.Duration) *http.Client {
 		MaxIdleConns:          8,
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   4 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 
 	return &http.Client{
-		Timeout:   timeout,
+		Timeout:   totalTimeout,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
@@ -132,7 +138,7 @@ func getRadioHTTPClient() (*http.Client, bool) {
 	radioClientMu.Lock()
 	defer radioClientMu.Unlock()
 	if radioPlaylistHTTPClient == nil {
-		radioPlaylistHTTPClient = newSafeExternalHTTPClient(4 * time.Second)
+		radioPlaylistHTTPClient = NewSafeExternalHTTPClient(4 * time.Second)
 	}
 	return radioPlaylistHTTPClient, allowLocalStreamsTest
 }

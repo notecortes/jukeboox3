@@ -398,6 +398,11 @@ export function getSecurityStatus() {
   return requestHelper('/security/status');
 }
 
+// getAlexaStatus consulta si la pasarela Alexa Skill (puerto 4083) está configurada y cuántos Echo han conectado.
+export function getAlexaStatus() {
+  return requestHelper('/alexa/status');
+}
+
 // autoFetchCurrentCover solicita al servidor buscar y descargar automáticamente la portada para la pista actual o por trackId.
 export function autoFetchCurrentCover(trackId = 0) {
   const url = trackId > 0 ? `/player/cover/auto-fetch?track_id=${encodeURIComponent(trackId)}` : '/player/cover/auto-fetch';

@@ -3620,6 +3620,11 @@ func (c *Client) AntiRepetitionShuffle() {
 	c.broadcastState()
 }
 
+// AntiRepetitionSort organiza una lista de canciones evitando repetir artista en posiciones consecutivas.
+func AntiRepetitionSort(tracks []db.Track, currentTrack *db.Track) []db.Track {
+	return antiRepetitionSort(tracks, currentTrack)
+}
+
 // antiRepetitionSort organiza una lista de canciones evitando repetir artista en posiciones consecutivas.
 func antiRepetitionSort(tracks []db.Track, currentTrack *db.Track) []db.Track {
 	if len(tracks) <= 1 {

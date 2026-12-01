@@ -4767,10 +4767,11 @@ function bindSettingsView() {
   });
   renderSleepTimerUI();
 
-  // Cargar emisoras de radio, configuración del NAS y estado HTTPS
+  // Cargar emisoras de radio, configuración del NAS, estado HTTPS e integración Alexa
   loadRadioStations();
   loadNASConfig();
   loadSecurityStatus();
+  loadAlexaStatus();
 
   // Guardar configuración del NAS
   document.getElementById('btnSaveNAS')?.addEventListener('click', async () => {
@@ -4885,6 +4886,55 @@ async function loadSecurityStatus() {
     }
   } catch (err) {
     console.warn('[Security] No se pudo consultar estado HTTPS:', err);
+  }
+}
+
+// loadAlexaStatus consulta el estado de la Skill privada de Amazon Alexa y muestra una guía rápida en Ajustes.
+async function loadAlexaStatus() {
+  const cardEl = document.getElementById('alexaStatusCard');
+  const titleEl = document.getElementById('alexaStatusTitle');
+  const badgeEl = document.getElementById('alexaStatusBadge');
+  const descEl = document.getElementById('alexaStatusDesc');
+  if (!titleEl || !badgeEl || !descEl) return;
+
+  try {
+    const status = await api.getAlexaStatus();
+    if (!status) return;
+
+    const alexaPort = escapeHtml(String(status.alexa_port || '4083'));
+    const devicesCount = Number(status.active_echo_devices) || 0;
+    const publicURL = typeof status.public_url === 'string' ? status.public_url.trim() : '';
+
+    if (status.enabled && status.skill_id_configured && publicURL) {
+      titleEl.textContent = 'Pasarela Alexa conectada';
+      badgeEl.textContent = devicesCount > 0 ? `${devicesCount} Echo activo${devicesCount === 1 ? '' : 's'}` : 'Lista';
+      badgeEl.style.background = 'rgba(16,185,129,0.15)';
+      badgeEl.style.color = 'var(--color-success)';
+      badgeEl.style.borderColor = 'rgba(16,185,129,0.3)';
+      if (cardEl) cardEl.style.borderLeft = '4px solid var(--color-success)';
+      descEl.innerHTML =
+        `Tu Echo Dot puede pedir música tanto para sonar en la <strong>Raspberry Pi</strong> como en el propio altavoz <strong>Echo</strong>. ` +
+        `Endpoint aislado en <code>127.0.0.1:${alexaPort}</code> publicado vía <code>${escapeHtml(publicURL)}</code>` +
+        (status.verify_signature ? ' con verificación criptográfica Amazon activa.' : ' (advertencia: verificación de firma desactivada).');
+    } else if (status.enabled) {
+      titleEl.textContent = 'Pasarela lista — falta configurar el túnel o Skill ID';
+      badgeEl.textContent = 'Pendiente';
+      badgeEl.style.background = 'rgba(245,158,11,0.14)';
+      badgeEl.style.color = '#f59e0b';
+      badgeEl.style.borderColor = 'rgba(245,158,11,0.35)';
+      if (cardEl) cardEl.style.borderLeft = '4px solid var(--accent)';
+      descEl.innerHTML =
+        `El puerto aislado <code>127.0.0.1:${alexaPort}</code> ya escucha localmente. ` +
+        `Para vincular tu Echo Dot, añade <code>ALEXA_SKILL_ID</code> y <code>ALEXA_PUBLIC_URL</code> en tu <code>.env</code> y expón el puerto <code>${alexaPort}</code> mediante Tailscale Funnel o Cloudflare Tunnel (ver guía en <code>docs/alexa.md</code>).`;
+    } else {
+      titleEl.textContent = 'Control por voz Alexa desactivado';
+      badgeEl.textContent = 'Inactivo';
+      if (cardEl) cardEl.style.borderLeft = '4px solid var(--text-muted)';
+      descEl.innerHTML =
+        'Activa <code>ALEXA_PORT=4083</code> en el entorno de AuraBox y sigue <code>docs/alexa.md</code> para controlar tu música desde cualquier Echo Dot.';
+    }
+  } catch (err) {
+    console.warn('[Alexa] No se pudo consultar el estado de la integración Alexa:', err);
   }
 }
 

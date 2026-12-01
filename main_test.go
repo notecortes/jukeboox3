@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"aurabox/internal/alexa"
 	"aurabox/internal/covers"
 	"aurabox/internal/db"
 	"aurabox/internal/events"
@@ -1118,6 +1119,92 @@ func TestPrewarmCoverThumbnails(t *testing.T) {
 		t.Fatalf("no debe generarse miniatura para archivos SVG")
 	}
 }
+
+// TestAlexaIsolationAndStatusRoute verifica que la pasarela 4083 aisle el webhook Alexa de la UI/ajustes y exponga /api/alexa/status en la API principal.
+func TestAlexaIsolationAndStatusRoute(t *testing.T) {
+	tmpDir := t.TempDir()
+	database, err := db.InitDB(filepath.Join(tmpDir, "alexa_route.db"))
+	if err != nil {
+		t.Fatalf("InitDB falló: %v", err)
+	}
+	defer database.Close()
+
+	hub := events.NewHub()
+	player := mpd.NewClient(filepath.Join(tmpDir, "missing.sock"), "127.0.0.1", "0", hub, database)
+	t.Cleanup(player.Close)
+	sm := smartmix.NewSmartMixService(database)
+
+	alexaSvc, err := alexa.NewService(alexa.Config{
+		SkillIDs:        []string{"amzn1.ask.skill.test-isolation"},
+		PublicURL:       "https://aurabox.tail1234.ts.net",
+		AlexaPort:       "4083",
+		VerifySignature: true,
+		DataDir:         tmpDir,
+	}, database, player, sm, nil)
+	if err != nil {
+		t.Fatalf("alexa.NewService falló: %v", err)
+	}
+
+	srv := &Server{
+		database:  database,
+		eventsHub: hub,
+		player:    player,
+		smartmix:  sm,
+		alexa:     alexaSvc,
+		startTime: time.Now(),
+	}
+
+	// 1. Verificar aislamiento total del router en puerto 4083 (solo /api/alexa, /api/alexa/media, /api/alexa/radio y /health)
+	alexaMux := buildAlexaMux(alexaSvc, srv.handleHealth)
+	for _, blockedPath := range []string{"/", "/index.html", "/api/settings", "/api/settings/nas", "/api/queue"} {
+		req := httptest.NewRequest(http.MethodGet, blockedPath, nil)
+		rec := httptest.NewRecorder()
+		alexaMux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("la pasarela Alexa no debía exponer %s: esperado 404, obtuvo %d", blockedPath, rec.Code)
+		}
+	}
+
+	reqHealth := httptest.NewRequest(http.MethodGet, "/health", nil)
+	recHealth := httptest.NewRecorder()
+	alexaMux.ServeHTTP(recHealth, reqHealth)
+	if recHealth.Code != http.StatusOK {
+		t.Fatalf("GET /health en pasarela Alexa esperaba 200, obtuvo %d", recHealth.Code)
+	}
+
+	reqWrongMethod := httptest.NewRequest(http.MethodGet, "/api/alexa", nil)
+	recWrongMethod := httptest.NewRecorder()
+	alexaMux.ServeHTTP(recWrongMethod, reqWrongMethod)
+	if recWrongMethod.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/alexa esperaba 405, obtuvo %d", recWrongMethod.Code)
+	}
+
+	// 2. Verificar endpoint /api/alexa/status en el enrutador principal
+	mainMux := http.NewServeMux()
+	srv.registerRoutes(mainMux)
+
+	reqStatus := httptest.NewRequest(http.MethodGet, "/api/alexa/status", nil)
+	recStatus := httptest.NewRecorder()
+	mainMux.ServeHTTP(recStatus, reqStatus)
+	if recStatus.Code != http.StatusOK {
+		t.Fatalf("GET /api/alexa/status esperaba 200, obtuvo %d", recStatus.Code)
+	}
+	var payload map[string]interface{}
+	if err := json.Unmarshal(recStatus.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("JSON inválido en /api/alexa/status: %v", err)
+	}
+	if payload["enabled"] != true || payload["skill_id_configured"] != true || payload["alexa_port"] != "4083" {
+		t.Fatalf("estado Alexa inesperado en /api/alexa/status: %+v", payload)
+	}
+
+	reqStatusPost := httptest.NewRequest(http.MethodPost, "/api/alexa/status", nil)
+	recStatusPost := httptest.NewRecorder()
+	mainMux.ServeHTTP(recStatusPost, reqStatusPost)
+	if recStatusPost.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/alexa/status esperaba 405, obtuvo %d", recStatusPost.Code)
+	}
+}
+
 
 
 

@@ -28,6 +28,7 @@ import (
 	"time"
 	"unicode"
 
+	"aurabox/internal/alexa"
 	"aurabox/internal/covers"
 	"aurabox/internal/db"
 	"aurabox/internal/events"
@@ -49,6 +50,7 @@ type Server struct {
 	lyrics            *lyrics.Service
 	covers            *covers.Service
 	certManager       *tlsutil.CertManager
+	alexa             *alexa.Service
 	streamClient      *http.Client
 	httpClient        *http.Client
 	streamUpstreamURL string
@@ -96,6 +98,14 @@ func main() {
 	httpsPublicPort := strings.TrimSpace(getEnv("HTTPS_PUBLIC_PORT", httpsPort))
 	forceHTTPS := strings.EqualFold(getEnv("FORCE_HTTPS", "false"), "true")
 	adminPort := getEnv("ADMIN_PORT", "4081")
+	alexaPort := strings.TrimSpace(getEnv("ALEXA_PORT", "4083"))
+	if strings.EqualFold(alexaPort, "off") || alexaPort == "0" {
+		alexaPort = ""
+	}
+	alexaVerifySig := !strings.EqualFold(getEnv("ALEXA_VERIFY_SIGNATURE", "true"), "false")
+	alexaSkillIDs := splitCSVTrim(getEnv("ALEXA_SKILL_ID", ""))
+	alexaPublicURL := strings.TrimSpace(getEnv("ALEXA_PUBLIC_URL", ""))
+	alexaMediaSecret := strings.TrimSpace(getEnv("ALEXA_MEDIA_SECRET", ""))
 	mpdSocket := getEnv("MPD_SOCKET", "/run/mpd/socket")
 	mpdHost := getEnv("MPD_HOST", "localhost")
 	mpdPort := getEnv("MPD_PORT", "6600")
@@ -217,6 +227,22 @@ func main() {
 		startTime:       time.Now(),
 	}
 
+	alexaCfg := alexa.Config{
+		SkillIDs:        alexaSkillIDs,
+		PublicURL:       alexaPublicURL,
+		AlexaPort:       alexaPort,
+		VerifySignature: alexaVerifySig,
+		DataDir:         dataDir,
+		HMACSecret:      alexaMediaSecret,
+	}
+	if alexaSvc, alexaErr := alexa.NewService(alexaCfg, database, player, smService, srv.isSafeMusicPath); alexaErr != nil {
+		log.Printf("[Alexa] Advertencia inicializando servicio Alexa: %v", alexaErr)
+	} else {
+		srv.alexa = alexaSvc
+		log.Printf("[Alexa] Integración lista (skill_ids=%d, public_url=%t, puerto_aislado=%s)",
+			len(alexaSkillIDs), alexaPublicURL != "", alexaPort)
+	}
+
 	prewarmCtx, prewarmCancel := context.WithCancel(context.Background())
 	defer prewarmCancel()
 	libScanner.SetOnScanComplete(func() {
@@ -283,6 +309,26 @@ func main() {
 		}
 	}()
 
+	// Servidor HTTP aislado en puerto 4083 exclusivo para el endpoint Alexa Skill y streaming firmado
+	var alexaServer *http.Server
+	if alexaPort != "" && srv.alexa != nil {
+		alexaMux := buildAlexaMux(srv.alexa, srv.handleHealth)
+		alexaServer = &http.Server{
+			Addr:              ":" + alexaPort,
+			Handler:           alexaMux,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			WriteTimeout:      0, // Streaming continuo de pistas y radios hacia los altavoces Echo
+		}
+		go func() {
+			log.Printf("[HTTPS/Alexa] Pasarela aislada Alexa escuchando en http://0.0.0.0:%s (vincular túnel a 127.0.0.1:%s)", alexaPort, alexaPort)
+			if err := alexaServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("[Alexa] Advertencia servidor Alexa: %v", err)
+			}
+		}()
+	}
+
 	go func() {
 		log.Printf("[HTTP] AuraBox Web & API escuchando en http://0.0.0.0:%s", port)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -318,6 +364,9 @@ func main() {
 		_ = httpsServer.Shutdown(shutdownCtx)
 	}
 	_ = adminServer.Shutdown(shutdownCtx)
+	if alexaServer != nil {
+		_ = alexaServer.Shutdown(shutdownCtx)
+	}
 }
 
 // requireMethod restringe un endpoint a uno o más métodos HTTP permitidos respondiendo 405 Method Not Allowed si difiere.
@@ -411,6 +460,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/settings/nas", requireMethod(s.handleNASConfig, http.MethodGet, http.MethodPost))
 	mux.HandleFunc("/api/security/status", requireMethod(s.handleSecurityStatus, http.MethodGet))
 	mux.HandleFunc("/api/security/ca.crt", requireMethod(s.handleDownloadCACert, http.MethodGet, http.MethodHead))
+	mux.HandleFunc("/api/alexa/status", requireMethod(s.handleAlexaStatus, http.MethodGet))
 
 	// 10. API de Podcasts, Búsqueda Online y OPML
 	mux.HandleFunc("/api/podcasts", requireMethod(s.handlePodcasts, http.MethodGet))
@@ -2600,6 +2650,33 @@ func (s *Server) handleSecurityStatus(w http.ResponseWriter, r *http.Request) {
 		"san_hosts":         sanHosts,
 		"https_url":         httpsURL,
 	})
+}
+
+// buildAlexaMux construye el enrutador HTTP aislado del puerto 4083 exponiendo únicamente los endpoints necesarios para Amazon Alexa.
+func buildAlexaMux(alexaSvc *alexa.Service, healthHandler http.HandlerFunc) *http.ServeMux {
+	alexaMux := http.NewServeMux()
+	if healthHandler != nil {
+		alexaMux.HandleFunc("/health", requireMethod(healthHandler, http.MethodGet, http.MethodHead))
+	}
+	if alexaSvc != nil {
+		alexaMux.HandleFunc("/api/alexa", requireMethod(alexaSvc.HandleWebhook, http.MethodPost))
+		alexaMux.HandleFunc("/api/alexa/media", requireMethod(alexaSvc.HandleMedia, http.MethodGet, http.MethodHead))
+		alexaMux.HandleFunc("/api/alexa/radio", requireMethod(alexaSvc.HandleRadio, http.MethodGet, http.MethodHead))
+	}
+	alexaMux.HandleFunc("/", http.NotFound)
+	return alexaMux
+}
+
+// handleAlexaStatus expone el estado de configuración y sesiones activas de la integración Alexa en la interfaz de Ajustes.
+func (s *Server) handleAlexaStatus(w http.ResponseWriter, r *http.Request) {
+	if s.alexa == nil {
+		jsonResponse(w, http.StatusOK, map[string]any{
+			"enabled":          false,
+			"verify_signature": true,
+		})
+		return
+	}
+	s.alexa.HandleStatus(w, r)
 }
 
 // handleDownloadCACert sirve la autoridad certificadora local en PEM para eliminar avisos en navegadores de red LAN.

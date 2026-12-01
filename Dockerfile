@@ -19,7 +19,7 @@ FROM alpine:latest
 
 WORKDIR /app
 
-RUN apk add --no-cache ca-certificates tzdata alsa-utils curl
+RUN apk add --no-cache ca-certificates tzdata alsa-utils curl flac lame sox opus-tools vorbis-tools
 
 # Copiar ejecutable y recursos web estáticos
 COPY --from=builder /app/aurabox /app/aurabox
@@ -32,6 +32,7 @@ RUN mkdir -p /app/data/covers /music/local /music/nas /music/usb
 ENV PORT=4080
 ENV HTTPS_PORT=4443
 ENV ADMIN_PORT=4081
+ENV ALEXA_PORT=4083
 ENV DATA_DIR=/app/data
 ENV MUSIC_LOCAL=/music/local
 ENV MUSIC_NAS=/music/nas
@@ -40,7 +41,7 @@ ENV MPD_SOCKET=/run/mpd/socket
 ENV MPD_HOST=mpd
 ENV MPD_PORT=6600
 
-EXPOSE 4080 4081 4443
+EXPOSE 4080 4081 4083 4443
 
 ENTRYPOINT ["/app/aurabox"]
 

@@ -20,12 +20,12 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
 
   <!-- Inicialización inmediata de tema (Evita destello FOUC antes del primer render) -->
-  <script src="/js/theme-init.js?v=36"></script>
+  <script src="/js/theme-init.js?v=37"></script>
 
   <!-- Hojas de estilo CSS modulares -->
-  <link rel="stylesheet" href="/css/app.css?v=36"/>
-  <link rel="stylesheet" href="/css/player.css?v=36"/>
-  <link rel="stylesheet" href="/css/views.css?v=36"/>
+  <link rel="stylesheet" href="/css/app.css?v=37"/>
+  <link rel="stylesheet" href="/css/player.css?v=37"/>
+  <link rel="stylesheet" href="/css/views.css?v=37"/>
 </head>
 <body>
   <div id="app">
@@ -574,6 +574,23 @@
           </div>
         </div>
 
+        <!-- Control por Voz Amazon Alexa / Echo Dot -->
+        <div class="settings-section">
+          <div class="settings-section-title">Control por Voz (Amazon Alexa / Echo Dot)</div>
+          <div class="settings-card" id="alexaStatusCard">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px;">
+              <strong id="alexaStatusTitle">Comprobando pasarela Alexa...</strong>
+              <span id="alexaStatusBadge" style="font-size:0.75rem; font-weight:700; padding:3px 9px; border-radius:999px; border:1px solid var(--border-subtle); background:var(--bg-surface-elevated); color:var(--text-secondary);">--</span>
+            </div>
+            <p id="alexaStatusDesc" style="font-size:0.84rem; color:var(--text-secondary); line-height:1.45; margin:0 0 10px 0;"></p>
+            <div id="alexaCommandExamples" style="display:flex; flex-direction:column; gap:6px; padding-top:8px; border-top:1px solid var(--border-subtle); font-size:0.8rem; color:var(--text-secondary);">
+              <div>🗣️ <code>"Alexa, abre AuraBox y pon Queen aquí"</code> <span style="opacity:0.78;">(suena en el Echo Dot)</span></div>
+              <div>🔊 <code>"Alexa, pide a AuraBox poner Pink Floyd"</code> <span style="opacity:0.78;">(suena en la Raspberry Pi)</span></div>
+              <div>🔀 <code>"Alexa, dile a AuraBox cambia la música al Echo"</code> <span style="opacity:0.78;">(pasa la música de la Pi al Echo)</span></div>
+            </div>
+          </div>
+        </div>
+
         <!-- Emisoras de Radio Streaming -->
         <div class="settings-section">
           <div class="settings-section-title">Emisoras de Radio Web Hi-Fi</div>
@@ -966,7 +983,7 @@
   </div>
 
   <!-- Scripts ES Modules Nativos (Sin dependencias ni Node.js) -->
-  <script type="module" src="/js/app.js?v=36"></script>
+  <script type="module" src="/js/app.js?v=37"></script>
 </body>
 </html>
 

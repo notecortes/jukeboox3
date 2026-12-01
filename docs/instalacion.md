@@ -514,6 +514,14 @@ sudo COMPOSE_PARALLEL_LIMIT=1 docker compose up -d --build
 * **Aviso `Your kernel does not support memory limit capabilities` en Raspberry Pi:**
   * Es solo informativo y no afecta a la reproducción. Si quieres habilitar el control de memoria en el kernel de la Pi, añade `cgroup_enable=memory cgroup_memory=1` al final de la línea en `/boot/firmware/cmdline.txt` y reinicia.
 
+---
+
+## 🗣️ PARTE 6: Control por Voz con Amazon Alexa / Echo Dot
+
+AuraBox incluye una pasarela aislada en el puerto **`127.0.0.1:4083`** que permite controlar la música por voz desde cualquier Echo Dot, reproduciendo tanto en el **amplificador Hi-Fi de la Raspberry Pi** como directamente en el **altavoz del Echo Dot**.
+
+Consulta la guía completa paso a paso en **[docs/alexa.md](alexa.md)** y el modelo en español listo para importar en **[docs/alexa-model-es.json](alexa-model-es.json)**.
+
 
 
 # Actualizar via GIT 
