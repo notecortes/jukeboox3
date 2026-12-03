@@ -234,7 +234,10 @@ func (s *Service) handleIntent(r *http.Request, deviceID string, env *RequestEnv
 		return s.executePlayback(r, deviceID, target, tracks, summary, 0)
 
 	case "SmartMixIntent":
-		rawArtist := slotRawValue(intent, "Artist")
+		rawArtist := slotRawValue(intent, "MixQuery")
+		if rawArtist == "" {
+			rawArtist = slotRawValue(intent, "Artist")
+		}
 		if rawArtist == "" {
 			rawArtist = slotRawValue(intent, "Query")
 		}
@@ -363,23 +366,28 @@ func detectTargetFromText(raw string) (string, string) {
 	lower := strings.ToLower(trimmed)
 
 	alexaPhrases := []string{
+		" en este echo dot",
 		" en este altavoz",
 		" en este echo",
 		" en el echo dot",
 		" en el echo",
+		" en echo dot",
+		" en echo",
 		" por el echo",
+		" por echo",
 		" por alexa",
 		" en alexa",
 		" en el altavoz",
 		" aquí en alexa",
 		" aquí",
+		" aqui",
 	}
 	for _, suffix := range alexaPhrases {
 		if strings.HasSuffix(lower, suffix) {
 			return TargetAlexa, strings.TrimSpace(trimmed[:len(trimmed)-len(suffix)])
 		}
 	}
-	if lower == "alexa" || lower == "echo" || lower == "echo dot" || lower == "aquí" || lower == "este altavoz" {
+	if lower == "alexa" || lower == "echo" || lower == "echo dot" || lower == "aquí" || lower == "aqui" || lower == "este altavoz" {
 		return TargetAlexa, ""
 	}
 
@@ -388,11 +396,13 @@ func detectTargetFromText(raw string) (string, string) {
 		" en la raspberry",
 		" en raspberry",
 		" en la pi",
+		" en pi",
 		" en el equipo",
 		" en el ampli",
 		" en el amplificador",
 		" en la cadena",
 		" en el salón",
+		" en el salon",
 	}
 	for _, suffix := range piPhrases {
 		if strings.HasSuffix(lower, suffix) {

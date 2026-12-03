@@ -61,11 +61,8 @@
           ],
           "samples": [
             "pon {Query}",
-            "pon {Query} en {Target}",
             "reproduce {Query}",
-            "reproduce {Query} en {Target}",
             "quiero escuchar {Query}",
-            "quiero escuchar {Query} en {Target}",
             "pon a {Artist}",
             "pon a {Artist} en {Target}",
             "pon música de {Artist}",
@@ -76,23 +73,15 @@
           "name": "SmartMixIntent",
           "slots": [
             {
-              "name": "Artist",
+              "name": "MixQuery",
               "type": "AMAZON.SearchQuery"
-            },
-            {
-              "name": "Target",
-              "type": "TARGET_DEVICE"
             }
           ],
           "samples": [
-            "smart mix de {Artist}",
-            "smart mix de {Artist} en {Target}",
-            "crea un smart mix de {Artist}",
-            "crea un smart mix de {Artist} en {Target}",
-            "pon un mix de {Artist}",
-            "pon un mix de {Artist} en {Target}",
-            "pon radio de artista {Artist}",
-            "pon radio de artista {Artist} en {Target}"
+            "smart mix de {MixQuery}",
+            "crea un smart mix de {MixQuery}",
+            "pon un mix de {MixQuery}",
+            "pon radio de artista {MixQuery}"
           ]
         },
         {
@@ -101,19 +90,13 @@
             {
               "name": "Station",
               "type": "AMAZON.SearchQuery"
-            },
-            {
-              "name": "Target",
-              "type": "TARGET_DEVICE"
             }
           ],
           "samples": [
             "pon la radio {Station}",
-            "pon la radio {Station} en {Target}",
             "pon la emisora {Station}",
-            "pon la emisora {Station} en {Target}",
             "sintoniza {Station}",
-            "sintoniza {Station} en {Target}"
+            "escucha la radio {Station}"
           ]
         },
         {
@@ -122,19 +105,12 @@
             {
               "name": "Playlist",
               "type": "AMAZON.SearchQuery"
-            },
-            {
-              "name": "Target",
-              "type": "TARGET_DEVICE"
             }
           ],
           "samples": [
             "pon la playlist {Playlist}",
-            "pon la playlist {Playlist} en {Target}",
             "reproduce la lista {Playlist}",
-            "reproduce la lista {Playlist} en {Target}",
-            "pon mi lista {Playlist}",
-            "pon mi lista {Playlist} en {Target}"
+            "pon mi lista {Playlist}"
           ]
         },
         {

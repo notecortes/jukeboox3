@@ -769,17 +769,48 @@ func TestEndToEndAlexaWebhookAndMedia(t *testing.T) {
 		t.Fatalf("SetVolumeIntent(95) debía quedar limitado a 70, obtenido %d", player.GetState().Volume)
 	}
 
-	// 8. SmartMixIntent temático ("los 80") y PlayPlaylistIntent ("Viaje aquí")
+	// 8. SmartMixIntent con MixQuery (temático y artista dirigido al Echo) + PlayPlaylistIntent ("Viaje aquí")
 	code, resp = invokeSignedWebhook(t, svc, leafKey, certURL, RequestEnvelope{
 		Version: "1.0",
 		Context: baseCtx,
 		Request: SkillRequest{
 			Type: "IntentRequest", Timestamp: now.Format(time.RFC3339), Locale: "es-ES",
-			Intent: &Intent{Name: "SmartMixIntent", Slots: map[string]Slot{"Artist": {Name: "Artist", Value: "los 80"}}},
+			Intent: &Intent{Name: "SmartMixIntent", Slots: map[string]Slot{"MixQuery": {Name: "MixQuery", Value: "los 80"}}},
 		},
 	})
 	if code != http.StatusOK || resp.Response.OutputSpeech == nil || !strings.Contains(resp.Response.OutputSpeech.Text, "Smart Mix") {
 		t.Fatalf("SmartMixIntent temático inesperado: code=%d resp=%+v", code, resp)
+	}
+
+	code, resp = invokeSignedWebhook(t, svc, leafKey, certURL, RequestEnvelope{
+		Version: "1.0",
+		Context: baseCtx,
+		Request: SkillRequest{
+			Type: "IntentRequest", Timestamp: now.Format(time.RFC3339), Locale: "es-ES",
+			Intent: &Intent{Name: "SmartMixIntent", Slots: map[string]Slot{"MixQuery": {Name: "MixQuery", Value: "Queen en el echo"}}},
+		},
+	})
+	if code != http.StatusOK || len(resp.Response.Directives) != 1 {
+		t.Fatalf("SmartMixIntent con destino hablado 'en el echo' debía emitir AudioPlayer.Play: code=%d resp=%+v", code, resp)
+	}
+
+	// PlayMusicIntent usando slot Artist (AMAZON.MusicGroup) + Target (TARGET_DEVICE)
+	code, resp = invokeSignedWebhook(t, svc, leafKey, certURL, RequestEnvelope{
+		Version: "1.0",
+		Context: baseCtx,
+		Request: SkillRequest{
+			Type: "IntentRequest", Timestamp: now.Format(time.RFC3339), Locale: "es-ES",
+			Intent: &Intent{
+				Name: "PlayMusicIntent",
+				Slots: map[string]Slot{
+					"Artist": {Name: "Artist", Value: "Pink Floyd"},
+					"Target": {Name: "Target", Value: "echo"},
+				},
+			},
+		},
+	})
+	if code != http.StatusOK || len(resp.Response.Directives) != 1 {
+		t.Fatalf("PlayMusicIntent (Artist+Target) en Echo debía emitir AudioPlayer.Play: code=%d resp=%+v", code, resp)
 	}
 
 	code, resp = invokeSignedWebhook(t, svc, leafKey, certURL, RequestEnvelope{
