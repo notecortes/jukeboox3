@@ -1205,6 +1205,123 @@ func TestAlexaIsolationAndStatusRoute(t *testing.T) {
 	}
 }
 
+// TestLibraryFoldersIncludesYearMetadata comprueba que /api/library/folders devuelva el año de discos, carpetas multi-año y archivos directos.
+func TestLibraryFoldersIncludesYearMetadata(t *testing.T) {
+	tmpDir := t.TempDir()
+	localDir := filepath.Join(tmpDir, "local")
+	queenDir := filepath.Join(localDir, "Queen")
+	albumDir := filepath.Join(queenDir, "A Night at the Opera")
+	album2Dir := filepath.Join(queenDir, "The Game")
+	untaggedDir := filepath.Join(localDir, "Disco Sin Etiquetar (1984)")
+	for _, d := range []string{albumDir, album2Dir, untaggedDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatalf("MkdirAll(%s) falló: %v", d, err)
+		}
+	}
+
+	track1Path := filepath.Join(albumDir, "01 - Death on Two Legs.flac")
+	track2Path := filepath.Join(albumDir, "11 - Bohemian Rhapsody.flac")
+	track3Path := filepath.Join(albumDir, "12 - Bonus Remaster.flac")
+	track4Path := filepath.Join(album2Dir, "01 - Play the Game.flac")
+	track5Path := filepath.Join(album2Dir, "02 - Another One Bites the Dust.flac")
+	directFilePath := filepath.Join(queenDir, "Single 1979.mp3")
+	for _, p := range []string{track1Path, track2Path, track3Path, track4Path, track5Path, directFilePath} {
+		if err := os.WriteFile(p, []byte("audio"), 0644); err != nil {
+			t.Fatalf("WriteFile(%s) falló: %v", p, err)
+		}
+	}
+
+	database, err := db.InitDB(filepath.Join(tmpDir, "folders_year.db"))
+	if err != nil {
+		t.Fatalf("InitDB falló: %v", err)
+	}
+	defer database.Close()
+
+	_ = database.UpsertTrack(&db.Track{Path: track1Path, Filename: filepath.Base(track1Path), Title: "Death on Two Legs", Artist: "Queen", Album: "A Night at the Opera", Year: 1975, Format: "FLAC", Source: "local"})
+	_ = database.UpsertTrack(&db.Track{Path: track2Path, Filename: filepath.Base(track2Path), Title: "Bohemian Rhapsody", Artist: "Queen", Album: "A Night at the Opera", Year: 1975, Format: "FLAC", Source: "local"})
+	_ = database.UpsertTrack(&db.Track{Path: track3Path, Filename: filepath.Base(track3Path), Title: "Bonus", Artist: "Queen", Album: "A Night at the Opera", Year: 2011, Format: "FLAC", Source: "local"})
+	_ = database.UpsertTrack(&db.Track{Path: track4Path, Filename: filepath.Base(track4Path), Title: "Play the Game", Artist: "Queen", Album: "The Game", Year: 1980, Format: "FLAC", Source: "local"})
+	_ = database.UpsertTrack(&db.Track{Path: track5Path, Filename: filepath.Base(track5Path), Title: "Another One Bites the Dust", Artist: "Queen", Album: "The Game", Year: 1980, Format: "FLAC", Source: "local"})
+	_ = database.UpsertTrack(&db.Track{Path: directFilePath, Filename: filepath.Base(directFilePath), Title: "Single", Artist: "Queen", Album: "Single", Year: 1979, Format: "MP3", Source: "local"})
+
+	srv := &Server{
+		database: database,
+		localDir: localDir,
+		nasDir:   filepath.Join(tmpDir, "nas"),
+		usbDir:   filepath.Join(tmpDir, "usb"),
+	}
+	mux := http.NewServeMux()
+	srv.registerRoutes(mux)
+
+	// 1. Listar raíz localDir -> debe mostrar "Queen" con rango 1975-2011 y carpeta sin etiquetar con fallback 1984
+	req1 := httptest.NewRequest(http.MethodGet, "/api/library/folders?path="+localDir, nil)
+	rec1 := httptest.NewRecorder()
+	mux.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("GET /api/library/folders(local) devolvió %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	var resp1 struct {
+		Items []struct {
+			Name    string `json:"name"`
+			IsDir   bool   `json:"is_dir"`
+			Year    int    `json:"year"`
+			YearMin int    `json:"year_min"`
+			YearMax int    `json:"year_max"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &resp1); err != nil {
+		t.Fatalf("JSON inválido en folders(local): %v", err)
+	}
+
+	foundQueen, foundUntagged := false, false
+	for _, it := range resp1.Items {
+		if it.Name == "Queen" {
+			foundQueen = true
+			if it.YearMin != 1975 || it.YearMax != 2011 {
+				t.Fatalf("Queen esperaba rango 1975-2011, obtuvo %+v", it)
+			}
+		}
+		if it.Name == "Disco Sin Etiquetar (1984)" {
+			foundUntagged = true
+			if it.Year != 1984 {
+				t.Fatalf("Carpeta sin etiquetar debía detectar año 1984 desde el nombre, obtuvo %+v", it)
+			}
+		}
+	}
+	if !foundQueen || !foundUntagged {
+		t.Fatalf("faltan carpetas esperadas en respuesta: %+v", resp1.Items)
+	}
+
+	// 2. Listar Queen -> subcarpeta A Night at the Opera devuelve año predominante 1975, The Game 1980 y archivo suelto 1979
+	req2 := httptest.NewRequest(http.MethodGet, "/api/library/folders?path="+queenDir, nil)
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("GET /api/library/folders(queen) devolvió %d", rec2.Code)
+	}
+
+	var resp2 struct {
+		Items []struct {
+			Name  string `json:"name"`
+			IsDir bool   `json:"is_dir"`
+			Year  int    `json:"year"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal(rec2.Body.Bytes(), &resp2)
+	for _, it := range resp2.Items {
+		if it.IsDir && it.Name == "A Night at the Opera" && it.Year != 1975 {
+			t.Fatalf("subcarpeta álbum esperaba año mayoritario 1975, obtuvo %d", it.Year)
+		}
+		if it.IsDir && it.Name == "The Game" && it.Year != 1980 {
+			t.Fatalf("subcarpeta álbum The Game esperaba año 1980, obtuvo %d", it.Year)
+		}
+		if !it.IsDir && it.Name == "Single 1979.mp3" && it.Year != 1979 {
+			t.Fatalf("archivo directo esperaba año 1979, obtuvo %d", it.Year)
+		}
+	}
+}
+
 
 
 

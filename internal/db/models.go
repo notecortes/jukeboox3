@@ -153,5 +153,12 @@ type PlaylistDetail struct {
 	Tracks []Track `json:"tracks"`
 }
 
+// FolderYearStats resume el año o rango de años representativo de un directorio o archivo de música.
+type FolderYearStats struct {
+	Year    int `json:"year,omitempty"`
+	YearMin int `json:"year_min,omitempty"`
+	YearMax int `json:"year_max,omitempty"`
+}
+
 
 

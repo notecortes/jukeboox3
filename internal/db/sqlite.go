@@ -3128,6 +3128,115 @@ func (d *DB) SaveLyricsCache(cacheKey string, found, instrumental bool, plain, s
 }
 
 
+// yearAccumulator acumula conteos de años para determinar un año único o rango representativo en un directorio.
+type yearAccumulator struct {
+	minYear    int
+	maxYear    int
+	total      int
+	yearCounts map[int]int
+}
+
+// add registra el año de una pista válida dentro del acumulador de directorio.
+func (acc *yearAccumulator) add(y int) {
+	if y < 1800 || y > 2100 {
+		return
+	}
+	if acc.yearCounts == nil {
+		acc.yearCounts = make(map[int]int, 4)
+	}
+	if acc.minYear == 0 || y < acc.minYear {
+		acc.minYear = y
+	}
+	if y > acc.maxYear {
+		acc.maxYear = y
+	}
+	acc.yearCounts[y]++
+	acc.total++
+}
+
+// summarize consolida un acumulador en un año predominante único o en un rango min–max para carpetas con varios discos.
+func (acc *yearAccumulator) summarize() FolderYearStats {
+	if acc == nil || acc.total == 0 {
+		return FolderYearStats{}
+	}
+	if acc.minYear == acc.maxYear {
+		return FolderYearStats{Year: acc.maxYear}
+	}
+	modeYear := acc.maxYear
+	modeCount := 0
+	for y, cnt := range acc.yearCounts {
+		if cnt > modeCount || (cnt == modeCount && y > modeYear) {
+			modeYear = y
+			modeCount = cnt
+		}
+	}
+	if modeCount*100 >= acc.total*65 {
+		return FolderYearStats{Year: modeYear}
+	}
+	return FolderYearStats{
+		Year:    modeYear,
+		YearMin: acc.minYear,
+		YearMax: acc.maxYear,
+	}
+}
+
+// GetFolderYears calcula el año o rango de años de cada subcarpeta y pista directa dentro de dirPath usando el índice de path.
+func (d *DB) GetFolderYears(dirPath string) (FolderYearStats, map[string]FolderYearStats, map[string]int, error) {
+	cleanDir := strings.TrimRight(filepath.ToSlash(filepath.Clean(dirPath)), "/")
+	if cleanDir == "" {
+		return FolderYearStats{}, nil, nil, nil
+	}
+	prefix := cleanDir + "/"
+	upper := cleanDir + "0" // '/' (47) + 1 = '0' (48): cota superior exacta para búsqueda B-tree por prefijo
+
+	rows, err := d.reader().Query(`
+		SELECT path, year
+		FROM tracks
+		WHERE path >= ? AND path < ? AND year > 0
+	`, prefix, upper)
+	if err != nil {
+		return FolderYearStats{}, nil, nil, err
+	}
+	defer rows.Close()
+
+	dirStats := make(map[string]*yearAccumulator)
+	fileYears := make(map[string]int)
+	var selfAcc yearAccumulator
+
+	for rows.Next() {
+		var trackPath string
+		var year int
+		if err := rows.Scan(&trackPath, &year); err != nil {
+			continue
+		}
+		if year < 1800 || year > 2100 {
+			continue
+		}
+		rel := strings.TrimPrefix(filepath.ToSlash(trackPath), prefix)
+		if rel == "" || rel == trackPath {
+			continue
+		}
+		selfAcc.add(year)
+		if slash := strings.IndexByte(rel, '/'); slash > 0 {
+			childDir := rel[:slash]
+			acc := dirStats[childDir]
+			if acc == nil {
+				acc = &yearAccumulator{}
+				dirStats[childDir] = acc
+			}
+			acc.add(year)
+		} else if slash < 0 {
+			fileYears[rel] = year
+		}
+	}
+
+	outDirs := make(map[string]FolderYearStats, len(dirStats))
+	for name, acc := range dirStats {
+		outDirs[name] = acc.summarize()
+	}
+	return selfAcc.summarize(), outDirs, fileYears, rows.Err()
+}
+
 // Close cierra las conexiones de lectura y escritura de la base de datos de manera ordenada.
 func (d *DB) Close() error {
 	if d.readConn != nil && d.readConn != d.conn {

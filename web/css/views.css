@@ -329,6 +329,47 @@
   line-height: 1.2;
 }
 
+.album-title-with-year {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.album-title-with-year .title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title-year-tag {
+  flex-shrink: 0;
+  font-size: 0.78em;
+  font-weight: 600;
+  color: var(--accent-light);
+  background: rgba(99, 102, 241, 0.14);
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  padding: 0 5px;
+  border-radius: 4px;
+  line-height: 1.35;
+}
+
+.album-detail-title-with-year {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.title-year-tag-lg {
+  font-size: 0.75rem;
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
 .album-card-artist {
   font-size: 0.68rem;
   color: var(--text-secondary);

@@ -1758,6 +1758,13 @@ func (s *Server) handleLibraryFolders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var folderSelfStats db.FolderYearStats
+	var subDirYears map[string]db.FolderYearStats
+	var directFileYears map[string]int
+	if s.database != nil {
+		folderSelfStats, subDirYears, directFileYears, _ = s.database.GetFolderYears(cleanSubpath)
+	}
+
 	var dirItems []map[string]interface{}
 	var fileItems []map[string]interface{}
 
@@ -1774,19 +1781,35 @@ func (s *Server) handleLibraryFolders(w http.ResponseWriter, r *http.Request) {
 		}
 		full := filepath.Join(cleanSubpath, name)
 		if e.IsDir() {
-			dirItems = append(dirItems, map[string]interface{}{
+			item := map[string]interface{}{
 				"name":   name,
 				"path":   full,
 				"is_dir": true,
-			})
+			}
+			if st, ok := subDirYears[name]; ok {
+				if st.Year > 0 {
+					item["year"] = st.Year
+				}
+				if st.YearMin > 0 && st.YearMax > st.YearMin {
+					item["year_min"] = st.YearMin
+					item["year_max"] = st.YearMax
+				}
+			} else if parsedYear := extractYearFromFolderName(name); parsedYear > 0 {
+				item["year"] = parsedYear
+			}
+			dirItems = append(dirItems, item)
 		} else {
 			ext := strings.ToLower(filepath.Ext(name))
 			if audioExts[ext] {
-				fileItems = append(fileItems, map[string]interface{}{
+				item := map[string]interface{}{
 					"name":   name,
 					"path":   full,
 					"is_dir": false,
-				})
+				}
+				if y := directFileYears[name]; y > 0 {
+					item["year"] = y
+				}
+				fileItems = append(fileItems, item)
 			}
 		}
 	}
@@ -1799,11 +1822,42 @@ func (s *Server) handleLibraryFolders(w http.ResponseWriter, r *http.Request) {
 	})
 
 	items := append(dirItems, fileItems...)
-	jsonResponse(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"is_root": false,
 		"path":    cleanSubpath,
 		"items":   items,
-	})
+	}
+	if folderSelfStats.Year > 0 {
+		resp["folder_year"] = folderSelfStats.Year
+	} else if parsedYear := extractYearFromFolderName(filepath.Base(cleanSubpath)); parsedYear > 0 {
+		resp["folder_year"] = parsedYear
+	}
+	if folderSelfStats.YearMin > 0 && folderSelfStats.YearMax > folderSelfStats.YearMin {
+		resp["folder_year_min"] = folderSelfStats.YearMin
+		resp["folder_year_max"] = folderSelfStats.YearMax
+	}
+	jsonResponse(w, http.StatusOK, resp)
+}
+
+// extractYearFromFolderName detecta un año de 4 dígitos (1900-2099) delimitado dentro del nombre de una carpeta sin etiquetar.
+func extractYearFromFolderName(name string) int {
+	runes := []rune(name)
+	for i := 0; i+4 <= len(runes); i++ {
+		if i > 0 && unicode.IsDigit(runes[i-1]) {
+			continue
+		}
+		if i+4 < len(runes) && unicode.IsDigit(runes[i+4]) {
+			continue
+		}
+		if !unicode.IsDigit(runes[i]) || !unicode.IsDigit(runes[i+1]) || !unicode.IsDigit(runes[i+2]) || !unicode.IsDigit(runes[i+3]) {
+			continue
+		}
+		y, err := strconv.Atoi(string(runes[i : i+4]))
+		if err == nil && y >= 1900 && y <= 2099 {
+			return y
+		}
+	}
+	return 0
 }
 
 // naturalLess implementa ordenación natural sensible a números (1, 2, 9, 10 en vez de 1, 10, 2).

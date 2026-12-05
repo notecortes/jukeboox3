@@ -968,6 +968,37 @@ func TestImportPlaylistM3ULikeWildcards(t *testing.T) {
 	}
 }
 
+// TestGetFolderYearsPrefixBoundaryAndMajority verifica cálculo de años por carpeta y aislamiento entre prefijos parecidos.
+func TestGetFolderYearsPrefixBoundaryAndMajority(t *testing.T) {
+	database := newTestDB(t)
+
+	tracks := []*Track{
+		{Path: "/music/nas/Queen/Opera/01.flac", Filename: "01.flac", Title: "T1", Artist: "Queen", Album: "Opera", Year: 1975},
+		{Path: "/music/nas/Queen/Opera/02.flac", Filename: "02.flac", Title: "T2", Artist: "Queen", Album: "Opera", Year: 1975},
+		{Path: "/music/nas/Queen/Opera/03.flac", Filename: "03.flac", Title: "T3", Artist: "Queen", Album: "Opera", Year: 2011},
+		{Path: "/music/nas/QueenLive/Wembley/01.flac", Filename: "01.flac", Title: "Live", Artist: "Queen", Album: "Wembley", Year: 1986},
+	}
+	for _, tr := range tracks {
+		if err := database.UpsertTrack(tr); err != nil {
+			t.Fatalf("UpsertTrack falló: %v", err)
+		}
+	}
+
+	selfStats, subDirs, fileYears, err := database.GetFolderYears("/music/nas/Queen")
+	if err != nil {
+		t.Fatalf("GetFolderYears falló: %v", err)
+	}
+	if selfStats.Year != 1975 || selfStats.YearMin != 0 || selfStats.YearMax != 0 {
+		t.Fatalf("Queen no debió incluir 1986 de QueenLive; obtenido %+v", selfStats)
+	}
+	if st := subDirs["Opera"]; st.Year != 1975 {
+		t.Fatalf("Opera esperaba año predominante 1975 (2/3 pistas), obtuvo %+v", st)
+	}
+	if len(fileYears) != 0 {
+		t.Fatalf("no se esperaban archivos directos en /music/nas/Queen, obtenidos %+v", fileYears)
+	}
+}
+
 
 
 

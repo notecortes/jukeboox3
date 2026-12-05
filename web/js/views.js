@@ -322,6 +322,37 @@ function cleanDisplayAlbumTitle(raw) {
     .trim();
 }
 
+// resolveItemYear devuelve el año o rango de años representativo ("1975" o "1973–1991") para discos, pistas o carpetas.
+function resolveItemYear(item, fallbackText = '') {
+  if (!item) return '';
+  const y = Number(item.year || 0);
+  const yMin = Number(item.year_min || 0);
+  const yMax = Number(item.year_max || 0);
+  if (yMin > 0 && yMax > yMin) {
+    return `${yMin}–${yMax}`;
+  }
+  if (y > 0) {
+    return String(y);
+  }
+  if (yMax > 0) {
+    return String(yMax);
+  }
+  if (fallbackText) {
+    const match = String(fallbackText).match(/(?:^|[\s(\[-])((?:19|20)\d{2})(?=$|[\s)\]-])/);
+    if (match) return match[1];
+  }
+  return '';
+}
+
+// renderTitleWithYearHtml genera el título junto al año de publicación evitando que el truncado oculte el año.
+function renderTitleWithYearHtml(displayTitle, yearLabel) {
+  const safeTitle = escapeHtml(displayTitle);
+  if (!yearLabel) {
+    return `<span class="title-text">${safeTitle}</span>`;
+  }
+  return `<span class="title-text">${safeTitle}</span><span class="title-year-tag">${escapeHtml(yearLabel)}</span>`;
+}
+
 // sortAlbums ordena el catálogo de álbumes según el criterio seleccionado por el usuario.
 function sortAlbums(albums, mode) {
   const copy = [...albums];
@@ -519,6 +550,8 @@ function renderAlbumCardsChunked(container, albums, isList, initialBatchSize = 4
       const isSelected = selectedAlbumIds.has(album.id);
       const cover = sanitizeThumbnailURL(album.cover_url);
       const displayTitle = cleanDisplayAlbumTitle(album.title);
+      const yearLabel = resolveItemYear(album, album.title);
+      const fullTooltip = yearLabel ? `${album.title} (${yearLabel})` : (album.title || displayTitle);
 
       if (!isList) {
         const card = document.createElement('div');
@@ -530,7 +563,7 @@ function renderAlbumCardsChunked(container, albums, isList, initialBatchSize = 4
         card.innerHTML = `
           <div class="album-card-checkbox">${isSelected ? '✓' : ''}</div>
           <img class="album-card-cover" src="${escapeHtml(cover)}" alt="${escapeHtml(displayTitle)}" loading="lazy" decoding="async" data-fallback="/assets/default-cover.svg"/>
-          <div class="album-card-title" title="${escapeHtml(album.title)}">${escapeHtml(displayTitle)}</div>
+          <div class="album-card-title album-title-with-year" title="${escapeHtml(fullTooltip)}">${renderTitleWithYearHtml(displayTitle, yearLabel)}</div>
           <div class="album-card-artist" title="${escapeHtml(album.artist)}">${escapeHtml(album.artist || 'Artista')}</div>
         `;
 
@@ -561,8 +594,8 @@ function renderAlbumCardsChunked(container, albums, isList, initialBatchSize = 4
         row.innerHTML = `
           <img class="album-list-cover" src="${escapeHtml(cover)}" alt="${escapeHtml(displayTitle)}" loading="lazy" decoding="async" data-fallback="/assets/default-cover.svg"/>
           <div class="album-list-info">
-            <div class="album-list-title">${escapeHtml(displayTitle)}</div>
-            <div class="album-list-artist">${escapeHtml(album.artist || 'Artista')} ${album.year > 0 ? '• ' + album.year : ''}</div>
+            <div class="album-list-title album-title-with-year" title="${escapeHtml(fullTooltip)}">${renderTitleWithYearHtml(displayTitle, yearLabel)}</div>
+            <div class="album-list-artist">${escapeHtml(album.artist || 'Artista')}</div>
           </div>
           <div style="font-size:0.75rem; color:var(--text-muted);">${album.track_count || ''} temas</div>
         `;
@@ -720,16 +753,18 @@ async function openAlbumDetail(albumId, backContext = null) {
         : '← Volver a Álbumes');
     const cover = sanitizeCoverURL(album.cover_url);
     const hasMissingCover = !album.cover_url || cover === '/assets/default-cover.svg';
+    const detailTitle = cleanDisplayAlbumTitle(album.title);
+    const detailYear = resolveItemYear(album, album.title);
     container.innerHTML = `
       <div style="margin-bottom:16px;">
         <button id="btnBackToAlbums" class="btn-secondary" style="margin-bottom:12px;">
           ${escapeHtml(backLabel)}
         </button>
         <div style="display:flex; gap:16px; align-items:center;">
-          <img id="albumDetailCoverImg" src="${escapeHtml(cover)}" alt="${escapeHtml(album.title)}" loading="lazy" decoding="async" data-fallback="/assets/default-cover.svg" style="width:96px; height:96px; border-radius:var(--radius-md); object-fit:cover; box-shadow:0 8px 24px rgba(0,0,0,0.5);"/>
+          <img id="albumDetailCoverImg" src="${escapeHtml(cover)}" alt="${escapeHtml(detailTitle)}" loading="lazy" decoding="async" data-fallback="/assets/default-cover.svg" style="width:96px; height:96px; border-radius:var(--radius-md); object-fit:cover; box-shadow:0 8px 24px rgba(0,0,0,0.5);"/>
           <div style="min-width:0;">
-            <h2 style="font-size:1.25rem; font-weight:700;">${escapeHtml(album.title)}</h2>
-            <div id="albumDetailArtistLink" style="color:var(--accent-light); font-size:0.9rem; cursor:pointer; text-decoration:underline; text-decoration-style:dotted;">${escapeHtml(album.artist || 'Artista')}${album.year ? ' • ' + escapeHtml(album.year) : ''}</div>
+            <h2 class="album-detail-title-with-year" style="font-size:1.25rem; font-weight:700;"><span>${escapeHtml(detailTitle)}</span>${detailYear ? `<span class="title-year-tag title-year-tag-lg">${escapeHtml(detailYear)}</span>` : ''}</h2>
+            <div id="albumDetailArtistLink" style="color:var(--accent-light); font-size:0.9rem; cursor:pointer; text-decoration:underline; text-decoration-style:dotted;">${escapeHtml(album.artist || 'Artista')}</div>
             <div style="margin-top:8px; display:flex; flex-wrap:wrap; gap:8px;">
               <button id="btnPlayAlbumNow" class="btn-secondary" style="background:var(--accent); border-color:var(--accent); color:#fff;">
                 ▶ Reproducir Álbum (${tracks.length} temas)
@@ -887,10 +922,11 @@ async function openArtistDetail(artistName, options = {}) {
         card.className = 'album-card';
         const cover = sanitizeThumbnailURL(alb.cover_url);
         const displayTitle = cleanDisplayAlbumTitle(alb.title);
+        const yearLabel = resolveItemYear(alb, alb.title);
         card.innerHTML = `
           <img class="album-card-cover" src="${escapeHtml(cover)}" alt="${escapeHtml(displayTitle)}" loading="lazy" decoding="async" data-fallback="/assets/default-cover.svg"/>
-          <div class="album-card-title">${escapeHtml(displayTitle)}</div>
-          <div class="album-card-artist">${alb.year > 0 ? alb.year + ' • ' : ''}${alb.track_count || 0} temas</div>
+          <div class="album-card-title album-title-with-year" title="${escapeHtml(alb.title)}">${renderTitleWithYearHtml(displayTitle, yearLabel)}</div>
+          <div class="album-card-artist">${alb.track_count || 0} temas</div>
         `;
         card.addEventListener('click', () => {
           openAlbumDetail(alb.id, { type: 'artist', name: artistName });
@@ -1146,10 +1182,11 @@ async function openGenreDetail(catType, catValue, label = '', options = {}) {
           card.className = 'album-card';
           const cover = sanitizeThumbnailURL(alb.cover_url);
           const displayTitle = cleanDisplayAlbumTitle(alb.title);
+          const yearLabel = resolveItemYear(alb, alb.title);
           card.innerHTML = `
             <img class="album-card-cover" src="${escapeHtml(cover)}" alt="${escapeHtml(displayTitle)}" loading="lazy" decoding="async" data-fallback="/assets/default-cover.svg"/>
-            <div class="album-card-title">${escapeHtml(displayTitle)}</div>
-            <div class="album-card-artist">${escapeHtml(alb.artist || 'Artista')}${alb.year > 0 ? ' • ' + alb.year : ''}</div>
+            <div class="album-card-title album-title-with-year" title="${escapeHtml(alb.title)}">${renderTitleWithYearHtml(displayTitle, yearLabel)}</div>
+            <div class="album-card-artist">${escapeHtml(alb.artist || 'Artista')}</div>
           `;
           card.addEventListener('click', () => {
             openAlbumDetail(alb.id, { type: 'genre', catType: catType || 'genre', catValue, label: displayLabel });
@@ -1447,7 +1484,12 @@ async function renderFolderBrowser(container, path = '') {
         const crumbTarget = (accumulated === '/music') ? '' : accumulated;
         breadcrumbHtml += ` <span style="color:var(--text-muted); margin:0 4px;">/</span> `;
         if (isLast) {
-          breadcrumbHtml += `<span style="color:var(--text-primary); font-weight:700;">${escapeHtml(p)}</span>`;
+          const currentFolderYear = resolveItemYear({
+            year: data.folder_year,
+            year_min: data.folder_year_min,
+            year_max: data.folder_year_max
+          }, p);
+          breadcrumbHtml += `<span style="color:var(--text-primary); font-weight:700;">${escapeHtml(p)}${currentFolderYear ? ` <span class="title-year-tag">${escapeHtml(currentFolderYear)}</span>` : ''}</span>`;
         } else {
           breadcrumbHtml += `<span class="folder-crumb" data-path="${escapeHtml(crumbTarget)}" style="color:var(--accent-light); cursor:pointer;">${escapeHtml(p)}</span>`;
         }
@@ -1531,10 +1573,11 @@ async function renderFolderBrowser(container, path = '') {
 
       if (isDir) {
         // Fila de Directorio
+        const folderYear = resolveItemYear(item, item.name);
         row.innerHTML = `
           <div style="font-size:1.2rem; min-width:28px; color:var(--accent-light);">📁</div>
           <div class="track-info">
-            <div class="track-title" style="font-weight:600;">${escapeHtml(item.name)}</div>
+            <div class="track-title album-title-with-year" style="font-weight:600;" title="${escapeHtml(item.name)}">${renderTitleWithYearHtml(item.name, folderYear)}</div>
             <div class="track-artist" style="font-size:0.75rem; color:var(--text-muted);">Carpeta de música</div>
           </div>
           <div class="track-right" style="gap:6px;">
@@ -1570,11 +1613,12 @@ async function renderFolderBrowser(container, path = '') {
         // Fila de Archivo de Audio
         const ext = item.name.split('.').pop().toUpperCase();
         const cleanName = item.name.replace(/\.[^/.]+$/, '');
+        const fileYear = resolveItemYear(item, '');
 
         row.innerHTML = `
           <div style="font-size:1.1rem; min-width:28px; color:var(--accent);">🎵</div>
           <div class="track-info">
-            <div class="track-title" style="font-weight:500;">${escapeHtml(cleanName)}</div>
+            <div class="track-title album-title-with-year" style="font-weight:500;">${renderTitleWithYearHtml(cleanName, fileYear)}</div>
             <div class="track-artist" style="font-size:0.75rem; color:var(--text-muted);">${escapeHtml(item.name)}</div>
           </div>
           <div class="track-right" style="gap:6px;">
@@ -1790,9 +1834,11 @@ function renderSearchResults(container, data) {
       const card = document.createElement('div');
       card.className = 'album-card';
       const cover = sanitizeThumbnailURL(album.cover_url);
+      const displayTitle = cleanDisplayAlbumTitle(album.title);
+      const yearLabel = resolveItemYear(album, album.title);
       card.innerHTML = `
-        <img class="album-card-cover" src="${escapeHtml(cover)}" alt="${escapeHtml(album.title)}" loading="lazy" decoding="async" data-fallback="/assets/default-cover.svg"/>
-        <div class="album-card-title">${escapeHtml(album.title)}</div>
+        <img class="album-card-cover" src="${escapeHtml(cover)}" alt="${escapeHtml(displayTitle)}" loading="lazy" decoding="async" data-fallback="/assets/default-cover.svg"/>
+        <div class="album-card-title album-title-with-year" title="${escapeHtml(album.title)}">${renderTitleWithYearHtml(displayTitle, yearLabel)}</div>
         <div class="album-card-artist">${escapeHtml(album.artist)}</div>
       `;
       card.addEventListener('click', () => {
