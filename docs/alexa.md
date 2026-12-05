@@ -1,4 +1,5 @@
 # Control por Voz con Amazon Alexa y Echo Dot (AuraBox)
+nombre del equipo: rocola musical
 
 Esta guía explica cómo vincular **cualquier altavoz Amazon Echo / Echo Dot** con tu reproductor **AuraBox** en Raspberry Pi utilizando una **Skill privada gratuita** (sin publicar en la tienda de Amazon, sin cuotas ni servidores en la nube de terceros).
 
