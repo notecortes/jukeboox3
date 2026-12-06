@@ -2008,6 +2008,9 @@ func (s *Server) handleFavoriteToggle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no se pudo actualizar favorito", http.StatusInternalServerError)
 		return
 	}
+	if s.player != nil {
+		s.player.SyncTrackFavorite(id, false, isFav)
+	}
 	jsonResponse(w, http.StatusOK, map[string]interface{}{
 		"id":       id,
 		"favorite": isFav,
@@ -3168,6 +3171,9 @@ func (s *Server) handlePodcastEpisodeFavorite(w http.ResponseWriter, r *http.Req
 		log.Printf("[Podcasts] Error conmutando favorito para episodio %d: %v", epID, err)
 		http.Error(w, "error al actualizar favorito de episodio", http.StatusInternalServerError)
 		return
+	}
+	if s.player != nil {
+		s.player.SyncTrackFavorite(epID, true, fav)
 	}
 
 	if s.eventsHub != nil {

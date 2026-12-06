@@ -1822,7 +1822,7 @@ function createTrackRow(track, onPlayClick) {
       <div class="track-artist">${escapeHtml(track.artist || 'Artista')}</div>
     </div>
     <div class="track-right">
-      <button class="btn-icon btn-track-fav ${isFav ? 'active' : ''}" title="${isFav ? 'Quitar de favoritas' : 'Añadir a favoritas'}" style="width:32px; height:32px; min-width:32px; border:none; background:transparent; font-size:1.15rem; color:${isFav ? '#ff4b72' : 'var(--text-muted)'}; cursor:pointer; padding:0; display:flex; align-items:center; justify-content:center;">
+      <button class="btn-icon btn-track-fav ${isFav ? 'active' : ''}" data-track-id="${track.id}" title="${isFav ? 'Quitar de favoritas' : 'Añadir a favoritas'}" style="width:32px; height:32px; min-width:32px; border:none; background:transparent; font-size:1.15rem; color:${isFav ? '#ff4b72' : 'var(--text-muted)'}; cursor:pointer; padding:0; display:flex; align-items:center; justify-content:center;">
         ${isFav ? '♥' : '♡'}
       </button>
       <span class="badge-format">${escapeHtml(track.format || 'FLAC')}</span>
@@ -5705,7 +5705,8 @@ function bindAdminPinAndPartyControls() {
       const pick =
         hosts.find((h) => /^192\.168\.\d+\.\d+$/.test(h)) ||
         hosts.find((h) => /^10\.\d+\.\d+\.\d+$/.test(h)) ||
-        hosts.find((h) => typeof h === 'string' && h.endsWith('.local') && h !== 'localhost');
+        hosts.find((h) => h === 'aurabox.local') ||
+        hosts.find((h) => typeof h === 'string' && h.endsWith('.local') && h !== 'localhost' && !/^[0-9a-f]{12}\.local$/i.test(h));
       if (pick) {
         return `${loc.protocol}//${pick}${portSuffix}/?party=1`;
       }

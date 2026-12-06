@@ -1014,6 +1014,7 @@ func (c *Client) syncQueueFromMPD() {
 						CoverURL: podCover,
 						Source:   "podcast",
 						Duration: durVal,
+						Favorite: ep.Favorite,
 					})
 					currentFile = ""
 					return
@@ -3409,6 +3410,44 @@ func (c *Client) MoveInQueue(from, to int) {
 
 	c.broadcastQueue()
 	c.broadcastState()
+}
+
+// SyncTrackFavorite actualiza en memoria el estado de favorito de una pista o episodio dentro de la cola y de CurrentTrack para evitar que los latidos SSE sobreescriban el cambio.
+func (c *Client) SyncTrackFavorite(trackID int64, isPodcast bool, isFav bool) {
+	if trackID <= 0 {
+		return
+	}
+	c.mu.Lock()
+	changedQueue := false
+	changedState := false
+	for i := range c.queue {
+		itemIsPod := (c.queue[i].Source == "podcast")
+		if c.queue[i].ID == trackID && itemIsPod == isPodcast {
+			if c.queue[i].Favorite != isFav {
+				c.queue[i].Favorite = isFav
+				changedQueue = true
+			}
+		}
+	}
+	if c.state.CurrentTrack != nil {
+		curIsPod := (c.state.CurrentTrack.Source == "podcast")
+		if c.state.CurrentTrack.ID == trackID && curIsPod == isPodcast {
+			if c.state.CurrentTrack.Favorite != isFav {
+				trCopy := *c.state.CurrentTrack
+				trCopy.Favorite = isFav
+				c.state.CurrentTrack = &trCopy
+				changedState = true
+			}
+		}
+	}
+	c.mu.Unlock()
+
+	if changedQueue {
+		c.broadcastQueue()
+	}
+	if changedState {
+		c.broadcastState()
+	}
 }
 
 // RemoveFromQueue elimina una pista por su índice (soporte de deslizamiento lateral táctil).

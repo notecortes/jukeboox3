@@ -465,6 +465,17 @@ func TestAdminPINPartyModeAndAlbumHomonyms(t *testing.T) {
 		t.Fatalf("la canción pedida en Modo Fiesta no entró en la cola: %+v", q)
 	}
 
+	// 4. Alternar favorito actualiza en tiempo real CurrentTrack y la cola en memoria (evitando que SSE revierta el corazón)
+	reqFav := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4080/api/library/favorite?id="+strconvFormatInt64(savedB.ID), nil)
+	recFav := httptest.NewRecorder()
+	mux.ServeHTTP(recFav, reqFav)
+	if recFav.Code != http.StatusOK {
+		t.Fatalf("esperaba 200 en /api/library/favorite, obtenido %d", recFav.Code)
+	}
+	if st := player.GetState(); st.CurrentTrack == nil || !st.CurrentTrack.Favorite || !player.GetQueue()[0].Favorite {
+		t.Fatalf("SyncTrackFavorite no sincronizó CurrentTrack/Queue en memoria: %+v", st.CurrentTrack)
+	}
+
 	reqAdd2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4080/api/party/add", bytes.NewBufferString(`{"track_id":`+strconvFormatInt64(savedA.ID)+`}`))
 	reqAdd2.RemoteAddr = "192.168.1.55:12346"
 	recAdd2 := httptest.NewRecorder()

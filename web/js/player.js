@@ -246,7 +246,15 @@ function bindNowPlayingControls() {
       }
       if (!isLiveStreamTrack(track)) {
         api.toggleFavorite(track.id).then((res) => {
-          state.player.current_track.favorite = res.favorite;
+          if (state.player.current_track && state.player.current_track.id === track.id) {
+            state.player.current_track.favorite = res.favorite;
+          }
+          document.querySelectorAll(`.btn-track-fav[data-track-id="${track.id}"]`).forEach((b) => {
+            b.classList.toggle('active', res.favorite);
+            b.innerHTML = res.favorite ? '♥' : '♡';
+            b.style.color = res.favorite ? '#ff4b72' : 'var(--text-muted)';
+            b.title = res.favorite ? 'Quitar de favoritas' : 'Añadir a favoritas';
+          });
           renderNowPlaying();
           showToast(res.favorite ? 'Añadida a canciones favoritas ♥' : 'Quitada de favoritas');
         }).catch(() => {
