@@ -73,6 +73,11 @@ export function applyPodcastPlaybackSpeed(speed = null) {
   }
 }
 
+// isPodcastTrack determina si una pista corresponde a un episodio de podcast.
+export function isPodcastTrack(track) {
+  return Boolean(track && track.source === 'podcast');
+}
+
 // isLiveStreamTrack determina si una pista corresponde a una radio web o flujo HTTP en directo sin duración finita.
 export function isLiveStreamTrack(track) {
   if (!track) return false;
@@ -243,7 +248,10 @@ function bindNowPlayingControls() {
         api.toggleFavorite(track.id).then((res) => {
           state.player.current_track.favorite = res.favorite;
           renderNowPlaying();
-        }).catch(() => {});
+          showToast(res.favorite ? 'Añadida a canciones favoritas ♥' : 'Quitada de favoritas');
+        }).catch(() => {
+          showToast('Error al actualizar favorita');
+        });
       }
     });
   }
@@ -1120,7 +1128,7 @@ export function renderNowPlaying() {
   }
 
   // Control de velocidad cíclica para episodios de podcast (0.8x a 2.0x)
-  const isPodcast = (track && track.source === 'podcast');
+  const isPodcast = isPodcastTrack(track);
   const speedBtn = document.getElementById('npBtnSpeed');
   if (speedBtn) {
     speedBtn.classList.toggle('hidden', !isPodcast);
