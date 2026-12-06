@@ -724,3 +724,27 @@ export function setSubsonicConfig(username, password, enabled) {
 
 
 
+
+
+// exportBackupURL devuelve la ruta de descarga en 1 clic de la copia de seguridad JSON.
+export function exportBackupURL() {
+  return `${API_BASE}/backup/export`;
+}
+
+// importBackupFile sube un archivo JSON de copia de seguridad para restaurar favoritos, playlists, radios y ajustes.
+export async function importBackupFile(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  const res = await fetch(`${API_BASE}/backup/import`, {
+    method: 'POST',
+    body: formData
+  });
+  if (!res.ok) {
+    if (res.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('aurabox:pin-required', { detail: { endpoint: '/backup/import' } }));
+    }
+    const text = await res.text();
+    throw new Error(text || `Error ${res.status}`);
+  }
+  return res.json();
+}

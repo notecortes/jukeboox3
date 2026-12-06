@@ -4644,6 +4644,7 @@ function bindSettingsView() {
   syncSettingsAudioControls();
   bindAdminPinAndPartyControls();
   initSubsonicSettingsCard();
+  bindStudioProFeatures();
 
   // Botón para redetectar DAC USB y salidas ALSA en caliente sin reiniciar Docker
   const btnRefreshOutputs = document.getElementById('btnRefreshOutputs');
@@ -5719,6 +5720,294 @@ async function initSubsonicSettingsCard() {
       showToast('Acceso Android Auto / OpenSubsonic guardado');
     } catch (err) {
       showToast(`Error guardando acceso: ${err.message}`);
+    }
+  });
+}
+
+
+let kioskAnimId = null;
+let kioskClockTimer = null;
+
+// isBitPerfectPureActive comprueba si ReplayGain, Crossfade y DSP están simultáneamente en bypass directo.
+function isBitPerfectPureActive() {
+  const rg = (state.player.replay_gain || 'auto').toLowerCase();
+  const cf = Number(state.player.crossfade || 0);
+  const activeOut = state.player.active_output || '';
+  const presetMap = state.player.dsp_presets || {};
+  const dsp = (presetMap[activeOut] || state.player.dsp_preset || 'flat').toLowerCase();
+  return rg === 'off' && cf === 0 && dsp === 'flat';
+}
+
+// toggleBitPerfectMode alterna en 1 toque entre entrega Bit-Perfect pura al DAC y los ajustes previos de escucha.
+async function toggleBitPerfectMode() {
+  const activeOut = state.player.active_output || '';
+  try {
+    if (!isBitPerfectPureActive()) {
+      const prev = {
+        rg: state.player.replay_gain || 'auto',
+        cf: Number(state.player.crossfade || 0),
+        dsp: (state.player.dsp_presets && state.player.dsp_presets[activeOut]) || state.player.dsp_preset || 'flat'
+      };
+      safeSetStorage('aurabox_prev_audio_chain', JSON.stringify(prev));
+      await api.setAudioConfig('off', 0);
+      if (activeOut) {
+        const st = await api.setOutputDSPPreset(activeOut, 'flat');
+        if (st) updatePlayerState(st);
+      }
+      showToast('⚡ Modo Bit-Perfect Puro activado (Bypass directo al DAC)');
+    } else {
+      let prev = { rg: 'auto', cf: 0, dsp: 'flat' };
+      try {
+        prev = JSON.parse(safeGetStorage('aurabox_prev_audio_chain', '{}') || '{}');
+      } catch (_) {}
+      await api.setAudioConfig(prev.rg || 'auto', Number(prev.cf || 0));
+      if (activeOut && prev.dsp && prev.dsp !== 'flat') {
+        const st = await api.setOutputDSPPreset(activeOut, prev.dsp);
+        if (st) updatePlayerState(st);
+      }
+      showToast('Procesamiento acústico restaurado');
+    }
+    syncSettingsAudioControls();
+    renderSignalPathDetails();
+  } catch (err) {
+    showToast(`No se pudo conmutar modo Bit-Perfect: ${err.message}`);
+  }
+}
+
+// renderSignalPathDetails actualiza los eslabones de la cadena acústica dentro del modal Signal Path.
+function renderSignalPathDetails() {
+  const banner = document.getElementById('signalPathQualityBanner');
+  const stepsEl = document.getElementById('signalPathSteps');
+  const btnBP = document.getElementById('btnModalBitPerfect');
+  if (!banner || !stepsEl) return;
+
+  const tr = state.player.current_track;
+  const fmt = (tr?.format || 'PCM').toUpperCase();
+  const srKhz = tr?.sample_rate ? `${(tr.sample_rate / 1000).toFixed(1).replace(/\.0$/, '')} kHz` : '44.1 kHz';
+  const brText = tr?.bitrate ? `${tr.bitrate} kbps` : '';
+  const isLossless = ['FLAC', 'ALAC', 'WAV', 'DSD', 'APE'].includes(fmt);
+
+  const rg = (state.player.replay_gain || 'auto').toLowerCase();
+  const cf = Number(state.player.crossfade || 0);
+  const activeOut = state.player.active_output || 'Salida ALSA';
+  const dsp = ((state.player.dsp_presets && state.player.dsp_presets[activeOut]) || state.player.dsp_preset || 'flat').toLowerCase();
+  const bitPerfect = isBitPerfectPureActive();
+
+  if (btnBP) {
+    btnBP.textContent = bitPerfect ? '✓ Bit-Perfect Puro Activo (Restaurar DSP)' : '⚡ Activar Modo Bit-Perfect Puro';
+  }
+
+  if (isLossless && bitPerfect) {
+    banner.textContent = '🟢 Ruta Lossless Bit-Perfect — Señal digital íntegra sin alteración de muestras';
+    banner.style.borderColor = 'rgba(16, 185, 129, 0.5)';
+  } else if (isLossless) {
+    banner.textContent = '🔵 Ruta de Estudio Alta Precisión — Procesamiento 32-bit punto flotante';
+    banner.style.borderColor = 'rgba(56, 189, 248, 0.5)';
+  } else {
+    banner.textContent = '🟡 Ruta Estándar — Fuente comprimida o transmisión en directo';
+    banner.style.borderColor = 'rgba(245, 158, 11, 0.5)';
+  }
+
+  const rows = [
+    {
+      color: isLossless ? '#10b981' : '#f59e0b',
+      title: `1. Fuente: ${tr ? `${fmt} • ${srKhz}${brText ? ` • ${brText}` : ''}` : 'En espera'}`,
+      sub: tr ? (tr.source || 'biblioteca local').toUpperCase() : 'Selecciona una pista'
+    },
+    {
+      color: rg === 'off' && cf === 0 ? '#10b981' : '#38bdf8',
+      title: `2. Nivelación y Transición: ${rg === 'off' ? 'Bypass (0 dB)' : `ReplayGain (${rg})`}`,
+      sub: cf > 0 ? `Crossfade activo (${cf}s)` : 'Gapless nativo sin solapamiento'
+    },
+    {
+      color: dsp === 'flat' ? '#10b981' : '#38bdf8',
+      title: `3. Motor Acústico DSP: ${dsp === 'flat' ? 'Bit-Perfect Bypass' : `SoX 32-bit (${dsp})`}`,
+      sub: dsp === 'flat' ? 'Sin ecualización ni remuestreo adicional' : 'Filtrado de fase mínima con headroom anti-clipping'
+    },
+    {
+      color: '#10b981',
+      title: `4. Salida de Hardware: ${activeOut}`,
+      sub: `Volumen maestro: ${state.player.volume ?? 0}% (Tope protección: ${state.player.max_volume_limit ?? 100}%)`
+    }
+  ];
+
+  stepsEl.innerHTML = rows.map((r) => `
+    <div class="signal-step-row">
+      <span class="signal-step-dot" style="background:${r.color}; box-shadow:0 0 8px ${r.color};"></span>
+      <div>
+        <div style="font-size:0.84rem; font-weight:700; color:var(--text-primary);">${escapeHtml(r.title)}</div>
+        <div style="font-size:0.75rem; color:var(--text-muted);">${escapeHtml(r.sub)}</div>
+      </div>
+    </div>
+  `).join('');
+}
+
+// openSignalPathModal despliega el inspector de Ruta de Señal al tocar el badge Hi-Res.
+function openSignalPathModal() {
+  const modal = document.getElementById('signalPathModal');
+  if (!modal) return;
+  renderSignalPathDetails();
+  const close = () => modal.classList.remove('active');
+  document.getElementById('btnCloseSignalPath').onclick = close;
+  document.getElementById('btnCloseSignalPathBottom').onclick = close;
+  modal.onclick = (e) => {
+    if (e.target === modal) close();
+  };
+  modal.classList.add('active');
+}
+
+// syncKioskVuMetadata refresca portada, título y reloj de la vista Kiosco / Vúmetros.
+function syncKioskVuMetadata() {
+  const modal = document.getElementById('kioskVuModal');
+  if (!modal || modal.classList.contains('hidden')) return;
+
+  const tr = state.player.current_track;
+  const coverEl = document.getElementById('kioskCoverImg');
+  const titleEl = document.getElementById('kioskTrackTitle');
+  const artistEl = document.getElementById('kioskTrackArtist');
+  const badgeEl = document.getElementById('kioskSignalBadge');
+  const playBtn = document.getElementById('kioskBtnPlay');
+
+  if (coverEl) coverEl.src = tr ? sanitizeMediumCoverURL(tr.cover_url) : '/assets/default-cover.svg';
+  if (titleEl) titleEl.textContent = tr?.title || 'AuraBox Studio';
+  if (artistEl) artistEl.textContent = tr ? `${tr.artist || 'Artista'}${tr.year ? ` (${tr.year})` : ''}` : 'Sin reproducción activa';
+  if (badgeEl) {
+    badgeEl.textContent = tr?.format ? `${tr.format.toUpperCase()} ${tr.sample_rate ? `${Math.round(tr.sample_rate / 1000)}kHz` : ''}` : 'HI-FI STUDIO';
+  }
+  if (playBtn) {
+    playBtn.textContent = state.player.status === 'play' ? '⏸ Pausa' : '▶ Play';
+  }
+}
+
+// openKioskVuModal abre la pantalla dedicada Kiosco con vúmetros analógicos estéreo animados a 60 fps ligeros.
+function openKioskVuModal() {
+  const modal = document.getElementById('kioskVuModal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+  syncKioskVuMetadata();
+
+  const updateClock = () => {
+    const el = document.getElementById('kioskClockText');
+    if (el) {
+      const now = new Date();
+      el.textContent = now.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+    }
+  };
+  updateClock();
+  clearInterval(kioskClockTimer);
+  kioskClockTimer = setInterval(updateClock, 15000);
+
+  let angleL = -48;
+  let angleR = -48;
+  const needleL = document.getElementById('vuNeedleLeft');
+  const needleR = document.getElementById('vuNeedleRight');
+  const dbL = document.getElementById('vuDbLeft');
+  const dbR = document.getElementById('vuDbRight');
+
+  const stepVU = (ts) => {
+    if (modal.classList.contains('hidden')) {
+      kioskAnimId = null;
+      return;
+    }
+    const playing = state.player.status === 'play';
+    const volScale = Math.max(0.15, (Number(state.player.volume || 65)) / 100);
+    let targetL = -48;
+    let targetR = -48;
+    if (playing) {
+      // Dinámica balística realista de aguja VU (-48 deg = -20dB, +42 deg = +3dB)
+      const t = ts * 0.0065;
+      const envL = 0.52 + 0.28 * Math.sin(t * 1.7) + 0.18 * Math.sin(t * 4.3 + 0.8);
+      const envR = 0.52 + 0.28 * Math.sin(t * 1.6 + 0.5) + 0.18 * Math.cos(t * 3.9);
+      targetL = -46 + Math.min(86, Math.max(4, envL * volScale * 84));
+      targetR = -46 + Math.min(86, Math.max(4, envR * volScale * 84));
+    }
+    angleL += (targetL - angleL) * (targetL > angleL ? 0.28 : 0.12);
+    angleR += (targetR - angleR) * (targetR > angleR ? 0.28 : 0.12);
+
+    if (needleL) needleL.setAttribute('transform', `rotate(${angleL.toFixed(1)} 120 116)`);
+    if (needleR) needleR.setAttribute('transform', `rotate(${angleR.toFixed(1)} 120 116)`);
+    if (dbL) dbL.textContent = playing ? `${Math.round(((angleL + 48) / 90) * 23 - 20)} dB` : '-20 dB';
+    if (dbR) dbR.textContent = playing ? `${Math.round(((angleR + 48) / 90) * 23 - 20)} dB` : '-20 dB';
+
+    kioskAnimId = requestAnimationFrame(stepVU);
+  };
+
+  if (!kioskAnimId) {
+    kioskAnimId = requestAnimationFrame(stepVU);
+  }
+}
+
+// closeKioskVuModal cierra la pantalla Kiosco deteniendo el bucle de animación de agujas VU.
+function closeKioskVuModal() {
+  const modal = document.getElementById('kioskVuModal');
+  if (modal) modal.classList.add('hidden');
+  if (kioskAnimId) {
+    cancelAnimationFrame(kioskAnimId);
+    kioskAnimId = null;
+  }
+  if (kioskClockTimer) {
+    clearInterval(kioskClockTimer);
+    kioskClockTimer = null;
+  }
+}
+
+// bindStudioProFeatures enlaza Backup 1-clic, AutoEQ, Signal Path, Bit-Perfect y Modo Kiosco VU.
+function bindStudioProFeatures() {
+  // 1. Backup & Restore en 1 clic
+  document.getElementById('btnExportBackup')?.addEventListener('click', () => {
+    triggerFileDownload(api.exportBackupURL(), 'aurabox-backup.json');
+    showToast('Descargando copia de seguridad de AuraBox');
+  });
+
+  const backupInput = document.getElementById('inputBackupFile');
+  document.getElementById('btnImportBackup')?.addEventListener('click', () => backupInput?.click());
+  backupInput?.addEventListener('change', async () => {
+    const file = backupInput.files && backupInput.files[0];
+    if (!file) return;
+    try {
+      const res = await api.importBackupFile(file);
+      const r = res.restored || {};
+      showToast(`Backup restaurado (${r.playlists || 0} playlists, ${r.favorites || 0} favs, ${r.podcasts || 0} podcasts)`);
+      loadLibraryData();
+    } catch (err) {
+      showToast(`Error al restaurar backup: ${err.message}`);
+    } finally {
+      backupInput.value = '';
+    }
+  });
+
+  // 2. Selector AutoEQ para auriculares y cajas acústicas
+  const autoEqSel = document.getElementById('autoEqPresetSelect');
+  autoEqSel?.addEventListener('change', async () => {
+    const curve = autoEqSel.value;
+    if (!curve) return;
+    const activeOut = state.player.active_output || '';
+    try {
+      renderEQSliders(parseDSPBands(curve));
+      const updated = await api.setOutputDSPPreset(activeOut, curve);
+      if (updated) updatePlayerState(updated);
+      showToast(`Perfil AutoEQ aplicado en ${activeOut || 'salida activa'}`);
+    } catch (err) {
+      showToast(`No se pudo aplicar perfil AutoEQ: ${err.message}`);
+    }
+  });
+
+  // 3. Inspector Signal Path y Modo Bit-Perfect Puro
+  document.getElementById('npHifiBadge')?.addEventListener('click', openSignalPathModal);
+  document.getElementById('btnToggleBitPerfect')?.addEventListener('click', toggleBitPerfectMode);
+  document.getElementById('btnModalBitPerfect')?.addEventListener('click', toggleBitPerfectMode);
+
+  // 4. Modo Kiosco / Vúmetros Analógicos VU
+  document.getElementById('btnHeaderKioskVU')?.addEventListener('click', openKioskVuModal);
+  document.getElementById('npBtnKioskVU')?.addEventListener('click', openKioskVuModal);
+  document.getElementById('btnCloseKioskVU')?.addEventListener('click', closeKioskVuModal);
+  document.getElementById('kioskBtnPrev')?.addEventListener('click', () => api.prev());
+  document.getElementById('kioskBtnNext')?.addEventListener('click', () => api.next());
+  document.getElementById('kioskBtnPlay')?.addEventListener('click', () => api.toggle());
+
+  subscribe((event) => {
+    if (event === 'player_updated') {
+      syncKioskVuMetadata();
     }
   });
 }

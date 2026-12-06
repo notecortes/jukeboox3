@@ -16,6 +16,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+
+	"aurabox/internal/db"
 )
 
 // ensureMediumCover genera y cachea en disco una versión optimizada de 800x800 JPEG (calidad 85) para Now Playing y Detalle de Álbum.
@@ -263,5 +266,75 @@ func (s *Server) handleUploadAlbumCover(w http.ResponseWriter, r *http.Request) 
 	jsonResponse(w, http.StatusOK, map[string]interface{}{
 		"status":    "ok",
 		"cover_url": coverURL,
+	})
+}
+
+
+// handleBackupExport descarga en 1 clic una copia de seguridad JSON completa de AuraBox (sin claves secretas).
+func (s *Server) handleBackupExport(w http.ResponseWriter, r *http.Request) {
+	bundle, err := s.database.ExportBackup()
+	if err != nil {
+		http.Error(w, "error generando copia de seguridad", http.StatusInternalServerError)
+		return
+	}
+	filename := fmt.Sprintf("aurabox-backup-%s.json", time.Now().Format("20060102"))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(bundle)
+}
+
+// handleBackupImport restaura una copia de seguridad JSON subida como cuerpo directo o archivo multipart.
+func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
+
+	var raw []byte
+	var err error
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if pErr := r.ParseMultipartForm(10 << 20); pErr != nil {
+			http.Error(w, "archivo de copia inválido", http.StatusBadRequest)
+			return
+		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
+		f, _, fErr := r.FormFile("file")
+		if fErr != nil {
+			http.Error(w, "campo 'file' requerido", http.StatusBadRequest)
+			return
+		}
+		defer f.Close()
+		raw, err = io.ReadAll(io.LimitReader(f, (10<<20)+1))
+	} else {
+		raw, err = io.ReadAll(io.LimitReader(r.Body, (10<<20)+1))
+	}
+	if err != nil || len(raw) == 0 || len(raw) > 10<<20 {
+		http.Error(w, "contenido de copia vacío o demasiado grande (máx. 10 MB)", http.StatusBadRequest)
+		return
+	}
+
+	var bundle db.BackupBundle
+	if err := json.Unmarshal(raw, &bundle); err != nil {
+		http.Error(w, "formato JSON de copia inválido", http.StatusBadRequest)
+		return
+	}
+
+	counts, err := s.database.ImportBackup(&bundle)
+	if err != nil {
+		http.Error(w, "error restaurando copia: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	s.eventsHub.Broadcast("library_updated", map[string]interface{}{"source": "backup_import"})
+	s.eventsHub.Broadcast("playlists_updated", map[string]interface{}{"source": "backup_import"})
+	s.eventsHub.Broadcast("podcasts_updated", map[string]interface{}{"source": "backup_import"})
+
+	jsonResponse(w, http.StatusOK, map[string]interface{}{
+		"status":   "ok",
+		"restored": counts,
 	})
 }

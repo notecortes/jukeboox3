@@ -166,6 +166,35 @@ func (s *Service) handleRest(w http.ResponseWriter, r *http.Request) {
 		s.handleArtists(w, format, callback, ep == "getIndexes")
 	case "getArtist":
 		s.handleArtist(w, q.Get("id"), format, callback)
+	case "getMusicDirectory":
+		s.handleMusicDirectory(w, q.Get("id"), format, callback)
+	case "getUser":
+		s.writeOK(w, format, callback, map[string]interface{}{
+			"user": map[string]interface{}{
+				"username":            expectedUser,
+				"scrobblingEnabled":   true,
+				"adminRole":           false,
+				"settingsRole":        false,
+				"downloadRole":        true,
+				"uploadRole":          false,
+				"playlistRole":        true,
+				"coverArtRole":        true,
+				"commentRole":         false,
+				"podcastRole":         false,
+				"streamRole":          true,
+				"jukeboxRole":         false,
+				"shareRole":           false,
+				"videoConversionRole": false,
+				"folder":              []int{1},
+			},
+		})
+	case "getScanStatus":
+		s.writeOK(w, format, callback, map[string]interface{}{
+			"scanStatus": map[string]interface{}{
+				"scanning": false,
+				"count":    0,
+			},
+		})
 	case "getAlbum":
 		s.handleAlbum(w, q.Get("id"), format, callback)
 	case "getAlbumList", "getAlbumList2":
@@ -400,6 +429,54 @@ func (s *Service) handleArtist(w http.ResponseWriter, rawID, format, callback st
 			"name":       name,
 			"albumCount": len(subAlbums),
 			"album":      subAlbums,
+		},
+	})
+}
+
+// handleMusicDirectory soporta navegación por carpetas de artista o álbum para clientes Android Auto clásicos (Ultrasonic / DSub).
+func (s *Service) handleMusicDirectory(w http.ResponseWriter, rawID, format, callback string) {
+	clean := strings.TrimSpace(rawID)
+	if strings.HasPrefix(clean, "ar-") {
+		name := decodeArtistID(clean)
+		albums, err := s.database.GetAlbumsByArtist(name)
+		if err != nil {
+			s.writeError(w, format, callback, 70, "directorio de artista no encontrado")
+			return
+		}
+		children := make([]map[string]interface{}, 0, len(albums))
+		for _, a := range albums {
+			ch := albumToSubsonic(a)
+			ch["isDir"] = true
+			ch["parent"] = "ar-" + encodeArtistID(name)
+			children = append(children, ch)
+		}
+		s.writeOK(w, format, callback, map[string]interface{}{
+			"directory": map[string]interface{}{
+				"id":    "ar-" + encodeArtistID(name),
+				"name":  name,
+				"child": children,
+			},
+		})
+		return
+	}
+
+	id := parseNumericID(clean)
+	album, tracks, err := s.database.GetAlbumByID(id)
+	if err != nil || album == nil {
+		s.writeError(w, format, callback, 70, "directorio de álbum no encontrado")
+		return
+	}
+	children := make([]map[string]interface{}, 0, len(tracks))
+	for _, tr := range tracks {
+		children = append(children, trackToSubsonic(tr))
+	}
+	s.writeOK(w, format, callback, map[string]interface{}{
+		"directory": map[string]interface{}{
+			"id":     "al-" + strconv.FormatInt(album.ID, 10),
+			"parent": "ar-" + encodeArtistID(album.Artist),
+			"name":   album.Title,
+			"artist": album.Artist,
+			"child":  children,
 		},
 	})
 }

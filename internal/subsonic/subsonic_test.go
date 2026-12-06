@@ -90,6 +90,14 @@ func TestOpenSubsonicEndpoints(t *testing.T) {
 	if recStream.Code != http.StatusOK || recStream.Body.String() != "ID3-TEST-AUDIO-DATA" {
 		t.Fatalf("stream.view inesperado: code=%d body=%q", recStream.Code, recStream.Body.String())
 	}
+
+	// 5. getUser.view y getMusicDirectory.view responden OK para Symfonium / Ultrasonic
+	reqDir := httptest.NewRequest(http.MethodGet, "/rest/getMusicDirectory.view?u=coche&t="+tok+"&s="+salt+"&id=al-"+strconvItoa(saved.ID)+"&f=json", nil)
+	recDir := httptest.NewRecorder()
+	mux.ServeHTTP(recDir, reqDir)
+	if recDir.Code != http.StatusOK || !json.Valid(recDir.Body.Bytes()) {
+		t.Fatalf("getMusicDirectory.view falló: code=%d body=%s", recDir.Code, recDir.Body.String())
+	}
 }
 
 func strconvItoa(v int64) string {

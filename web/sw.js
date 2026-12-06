@@ -2,7 +2,7 @@
 // AuraBox Service Worker - PWA Caching & Offline Recovery
 // =====================================================================
 
-const CACHE_NAME = 'aurabox-v40';
+const CACHE_NAME = 'aurabox-v41';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',

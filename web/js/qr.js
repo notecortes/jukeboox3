@@ -173,18 +173,16 @@ function buildQRMatrix(text) {
     upward = !upward;
   }
 
-  // Formato estándar ECC-L + Máscara 0 = 0b111011111000100 (0x77C4)
-  const fmtBits = 0b111011111000100;
-  for (let i = 0; i < 15; i++) {
-    const bit = ((fmtBits >>> i) & 1) === 1;
-    if (i < 6) mod[8][i] = bit;
-    else if (i < 8) mod[8][i + 1] = bit;
-    else mod[8][n - 15 + i] = bit;
+  // Formato estándar ISO/IEC 18004: ECC-L + Máscara 0 = 0x77C4 (bit 14 MSB .. bit 0 LSB)
+  const fmtBits = 0x77c4;
+  for (let i = 0; i <= 5; i++) mod[i][8] = ((fmtBits >>> i) & 1) === 1;
+  mod[7][8] = ((fmtBits >>> 6) & 1) === 1;
+  mod[8][8] = ((fmtBits >>> 7) & 1) === 1;
+  mod[8][7] = ((fmtBits >>> 8) & 1) === 1;
+  for (let i = 9; i < 15; i++) mod[8][14 - i] = ((fmtBits >>> i) & 1) === 1;
 
-    if (i < 8) mod[n - 1 - i][8] = bit;
-    else if (i < 9) mod[15 - i][8] = bit;
-    else mod[14 - i][8] = bit;
-  }
+  for (let i = 0; i < 8; i++) mod[8][n - 1 - i] = ((fmtBits >>> i) & 1) === 1;
+  for (let i = 8; i < 15; i++) mod[n - 15 + i][8] = ((fmtBits >>> i) & 1) === 1;
 
   return mod;
 }

@@ -485,6 +485,8 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// 9c. Pasarela OpenSubsonic para Android Auto y Apple CarPlay
 	mux.HandleFunc("/api/subsonic/status", requireMethod(s.handleSubsonicStatus, http.MethodGet))
 	mux.HandleFunc("/api/subsonic/config", requireMethod(s.requireAdmin(s.handleSubsonicConfig), http.MethodPost))
+	mux.HandleFunc("/api/backup/export", requireMethod(s.requireAdmin(s.handleBackupExport), http.MethodGet))
+	mux.HandleFunc("/api/backup/import", requireMethod(s.requireAdmin(s.handleBackupImport), http.MethodPost))
 	if s.subsonic != nil {
 		s.subsonic.RegisterRoutes(mux)
 	}
@@ -1660,7 +1662,7 @@ func (s *Server) handleLibraryAlbumCoverFetch(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if err := s.database.UpdateAlbumCover(album.Title, coverURL); err != nil {
+	if _, err := s.database.UpdateAlbumCoverByID(album.ID, coverURL); err != nil {
 		log.Printf("[DB] Error guardando carátula online de %q: %v", album.Title, err)
 		http.Error(w, "error al guardar carátula en base de datos", http.StatusInternalServerError)
 		return

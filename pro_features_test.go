@@ -479,3 +479,59 @@ func strconvFormatInt64(v int64) string {
 	}
 	return string(b[i:])
 }
+
+
+// TestCompilationGroupingAndBackupExportImport verifica que las compilaciones en carpeta común no se parten y que el Backup 1-clic funciona.
+func TestCompilationGroupingAndBackupExportImport(t *testing.T) {
+	tmpDir := t.TempDir()
+	database, err := db.InitDB(filepath.Join(tmpDir, "comp_backup.db"))
+	if err != nil {
+		t.Fatalf("InitDB falló: %v", err)
+	}
+	defer database.Close()
+
+	// 3 pistas de distintos artistas en la misma carpeta de compilación (incluso con album_artist = artist)
+	compTracks := []db.Track{
+		{Path: "nas/jazz/ColePorter/01.mp3", Filename: "01.mp3", Title: "Night and Day", Artist: "Frank Sinatra", AlbumArtist: "Frank Sinatra", Album: "Cole Porter Vol. 2", Year: 1995, Source: "nas"},
+		{Path: "nas/jazz/ColePorter/02.mp3", Filename: "02.mp3", Title: "I Love Paris", Artist: "Ella Fitzgerald", AlbumArtist: "Ella Fitzgerald", Album: "Cole Porter Vol. 2", Year: 1995, Source: "nas"},
+		{Path: "nas/jazz/ColePorter/03.mp3", Filename: "03.mp3", Title: "Begin the Beguine", Artist: "Dean Martin", AlbumArtist: "Dean Martin", Album: "Cole Porter Vol. 2", Year: 1995, Source: "nas"},
+	}
+	for i := range compTracks {
+		if err := database.UpsertTrack(&compTracks[i]); err != nil {
+			t.Fatalf("UpsertTrack falló: %v", err)
+		}
+	}
+
+	albums, err := database.GetAlbumsFiltered(0)
+	if err != nil || len(albums) != 1 {
+		t.Fatalf("esperaba 1 único álbum recopilatorio agrupado por carpeta, obtenido len=%d (%+v) err=%v", len(albums), albums, err)
+	}
+	if albums[0].TrackCount != 3 || albums[0].Artist != "Varios Artistas" {
+		t.Fatalf("metadatos de compilación inesperados: %+v", albums[0])
+	}
+
+	// Marcar pista 1 favorita y crear playlist para probar ExportBackup + ImportBackup
+	t1, _ := database.GetTrackByPath("nas/jazz/ColePorter/01.mp3")
+	_, _ = database.ToggleFavorite(t1.ID)
+	pl, _ := database.CreatePlaylist("Jazz Favoritos", "Selección")
+	_, _ = database.AddTracksToPlaylist(pl.ID, []int64{t1.ID})
+
+	bundle, err := database.ExportBackup()
+	if err != nil || len(bundle.FavoritePaths) != 1 || len(bundle.Playlists) != 1 {
+		t.Fatalf("ExportBackup incompleto: %+v err=%v", bundle, err)
+	}
+
+	// Restaurar sobre una segunda BD limpia con las mismas pistas escaneadas
+	db2, err := db.InitDB(filepath.Join(tmpDir, "restore.db"))
+	if err != nil {
+		t.Fatalf("InitDB restore falló: %v", err)
+	}
+	defer db2.Close()
+	for i := range compTracks {
+		_ = db2.UpsertTrack(&compTracks[i])
+	}
+	counts, err := db2.ImportBackup(bundle)
+	if err != nil || counts["favorites"] != 1 || counts["playlists"] != 1 {
+		t.Fatalf("ImportBackup falló: counts=%+v err=%v", counts, err)
+	}
+}

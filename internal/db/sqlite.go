@@ -833,6 +833,7 @@ func (d *DB) GetRecentTracks(limit int) ([]Track, error) {
 	return tracks, nil
 }
 
+const albumGroupKeyExpr = `CASE WHEN TRIM(COALESCE(t.album_artist, '')) != '' AND LOWER(TRIM(t.album_artist)) != LOWER(TRIM(t.artist)) THEN LOWER(TRIM(t.album_artist)) ELSE SUBSTR(t.path, 1, LENGTH(t.path) - LENGTH(t.filename)) END`
 // minAlbumTracksExclusive define el umbral estricto (> 5 temas, es decir, 6 o más) para mostrar un álbum en los listados reproducibles.
 const minAlbumTracksExclusive = 5
 
@@ -917,7 +918,7 @@ func (d *DB) GetAlbumsFiltered(minTracksExclusive int) ([]Album, error) {
 			CASE 
 				WHEN COUNT(DISTINCT t.artist) > 1 THEN 
 					CASE 
-						WHEN MAX(TRIM(COALESCE(t.album_artist, ''))) != '' THEN MAX(TRIM(t.album_artist))
+						WHEN MAX(TRIM(COALESCE(t.album_artist, ''))) != '' AND COUNT(DISTINCT LOWER(TRIM(COALESCE(t.album_artist, '')))) = 1 THEN MAX(TRIM(t.album_artist))
 						ELSE 'Varios Artistas'
 					END
 				ELSE MAX(t.artist)
@@ -935,7 +936,7 @@ func (d *DB) GetAlbumsFiltered(minTracksExclusive int) ([]Album, error) {
 			COALESCE(SUM(t.play_count), 0) as play_count
 		FROM tracks t
 		WHERE t.album != ''
-		GROUP BY t.album COLLATE NOCASE, COALESCE(NULLIF(TRIM(t.album_artist), ''), '') COLLATE NOCASE
+		GROUP BY t.album COLLATE NOCASE, ` + albumGroupKeyExpr + `
 		HAVING COUNT(t.id) > ?
 		ORDER BY t.album COLLATE NOCASE ASC
 	`, minTracksExclusive)
@@ -994,13 +995,13 @@ func (d *DB) GetAlbumsByArtist(artistName string) ([]Album, error) {
 	return albums, nil
 }
 
-// GetAlbumByID devuelve un álbum y todas sus canciones agrupadas por el título del álbum.
+// GetAlbumByID devuelve un álbum y todas sus canciones agrupadas de forma consistente sin mezclar homónimos ni partir recopilatorios.
 func (d *DB) GetAlbumByID(id int64) (*Album, []Track, error) {
 	rDB := d.reader()
 
-	// 1. Obtener el título y album_artist del álbum correspondiente al ID (evitando fusionar discos homónimos)
-	var albumTitle, albumArtist string
-	err := rDB.QueryRow(`SELECT album, TRIM(COALESCE(album_artist, '')) FROM tracks WHERE id = ?`, id).Scan(&albumTitle, &albumArtist)
+	// 1. Obtener el título y clave de agrupación del álbum correspondiente al ID
+	var albumTitle, groupKey string
+	err := rDB.QueryRow(`SELECT t.album, `+albumGroupKeyExpr+` FROM tracks t WHERE t.id = ?`, id).Scan(&albumTitle, &groupKey)
 	if err != nil || albumTitle == "" {
 		_ = rDB.QueryRow(`SELECT title FROM albums WHERE id = ?`, id).Scan(&albumTitle)
 	}
@@ -1010,15 +1011,15 @@ func (d *DB) GetAlbumByID(id int64) (*Album, []Track, error) {
 
 	// 2. Obtener metadatos consolidados del álbum
 	var a Album
-	if albumArtist != "" {
+	if groupKey != "" {
 		err = rDB.QueryRow(`
 			SELECT 
 				MIN(t.id) as id,
 				t.album as title,
 				CASE 
-					WHEN COUNT(DISTINCT t.artist) > 1 THEN 
+					WHEN COUNT(DISTINCT LOWER(TRIM(t.artist))) > 1 THEN 
 						CASE 
-							WHEN MAX(TRIM(COALESCE(t.album_artist, ''))) != '' THEN MAX(TRIM(t.album_artist))
+							WHEN MAX(TRIM(COALESCE(t.album_artist, ''))) != '' AND COUNT(DISTINCT LOWER(TRIM(COALESCE(t.album_artist, '')))) = 1 THEN MAX(TRIM(t.album_artist))
 							ELSE 'Varios Artistas'
 						END
 					ELSE MAX(t.artist)
@@ -1030,22 +1031,15 @@ func (d *DB) GetAlbumByID(id int64) (*Album, []Track, error) {
 				COALESCE(SUM(t.duration), 0) as total_duration,
 				MAX(t.source) as source
 			FROM tracks t
-			WHERE t.album = ? COLLATE NOCASE AND TRIM(COALESCE(t.album_artist, '')) = ? COLLATE NOCASE
-			GROUP BY t.album COLLATE NOCASE, TRIM(COALESCE(t.album_artist, '')) COLLATE NOCASE
-		`, albumTitle, albumArtist).Scan(&a.ID, &a.Title, &a.Artist, &a.Year, &a.Genre, &a.CoverURL, &a.TrackCount, &a.TotalDuration, &a.Source)
+			WHERE t.album = ? COLLATE NOCASE AND (`+albumGroupKeyExpr+`) = ?
+			GROUP BY t.album COLLATE NOCASE
+		`, albumTitle, groupKey).Scan(&a.ID, &a.Title, &a.Artist, &a.Year, &a.Genre, &a.CoverURL, &a.TrackCount, &a.TotalDuration, &a.Source)
 	} else {
 		err = rDB.QueryRow(`
 			SELECT 
 				MIN(t.id) as id,
 				t.album as title,
-				CASE 
-					WHEN COUNT(DISTINCT t.artist) > 1 THEN 
-						CASE 
-							WHEN MAX(t.album_artist) != '' AND MAX(t.album_artist) != MAX(t.artist) THEN MAX(t.album_artist)
-							ELSE 'Varios Artistas'
-						END
-					ELSE MAX(t.artist)
-				END as artist,
+				MAX(t.artist) as artist,
 				MAX(t.year) as year,
 				MAX(t.genre) as genre,
 				COALESCE(MAX(NULLIF(t.cover_url, '')), '') as cover_url,
@@ -1053,7 +1047,7 @@ func (d *DB) GetAlbumByID(id int64) (*Album, []Track, error) {
 				COALESCE(SUM(t.duration), 0) as total_duration,
 				MAX(t.source) as source
 			FROM tracks t
-			WHERE t.album = ? COLLATE NOCASE AND TRIM(COALESCE(t.album_artist, '')) = ''
+			WHERE t.album = ? COLLATE NOCASE
 			GROUP BY t.album COLLATE NOCASE
 		`, albumTitle).Scan(&a.ID, &a.Title, &a.Artist, &a.Year, &a.Genre, &a.CoverURL, &a.TrackCount, &a.TotalDuration, &a.Source)
 	}
@@ -1071,23 +1065,23 @@ func (d *DB) GetAlbumByID(id int64) (*Album, []Track, error) {
 
 	// 3. Obtener TODAS las pistas de este álbum, ordenadas por track_number y nombre de archivo
 	var rows *sql.Rows
-	if albumArtist != "" {
+	if groupKey != "" {
 		rows, err = rDB.Query(`
-			SELECT id, path, filename, title, artist, album, album_artist, genre,
-			       year, duration, track_number, bitrate, sample_rate, format,
-			       source, cover_url, favorite, play_count, bpm, created_at
-			FROM tracks
-			WHERE album = ? COLLATE NOCASE AND TRIM(COALESCE(album_artist, '')) = ? COLLATE NOCASE
-			ORDER BY track_number ASC, filename ASC
-		`, albumTitle, albumArtist)
+			SELECT t.id, t.path, t.filename, t.title, t.artist, t.album, t.album_artist, t.genre,
+			       t.year, t.duration, t.track_number, t.bitrate, t.sample_rate, t.format,
+			       t.source, t.cover_url, t.favorite, t.play_count, t.bpm, t.created_at
+			FROM tracks t
+			WHERE t.album = ? COLLATE NOCASE AND (`+albumGroupKeyExpr+`) = ?
+			ORDER BY t.track_number ASC, t.filename ASC
+		`, albumTitle, groupKey)
 	} else {
 		rows, err = rDB.Query(`
-			SELECT id, path, filename, title, artist, album, album_artist, genre,
-			       year, duration, track_number, bitrate, sample_rate, format,
-			       source, cover_url, favorite, play_count, bpm, created_at
-			FROM tracks
-			WHERE album = ? COLLATE NOCASE AND TRIM(COALESCE(album_artist, '')) = ''
-			ORDER BY track_number ASC, filename ASC
+			SELECT t.id, t.path, t.filename, t.title, t.artist, t.album, t.album_artist, t.genre,
+			       t.year, t.duration, t.track_number, t.bitrate, t.sample_rate, t.format,
+			       t.source, t.cover_url, t.favorite, t.play_count, t.bpm, t.created_at
+			FROM tracks t
+			WHERE t.album = ? COLLATE NOCASE
+			ORDER BY t.track_number ASC, t.filename ASC
 		`, albumTitle)
 	}
 	if err != nil {
@@ -2300,6 +2294,7 @@ func (d *DB) UpdateAlbumCover(albumTitle, coverURL string) error {
 		return err
 	}
 	_, _ = d.conn.Exec(`UPDATE albums SET cover_url = ? WHERE title = ? COLLATE NOCASE`, cleanCover, cleanAlbum)
+	d.BumpLibraryVersion()
 	return nil
 }
 

@@ -355,44 +355,35 @@ func (d *DB) UpdateAlbumCoverByID(albumID int64, coverURL string) (string, error
 		return "", fmt.Errorf("albumID y coverURL válidos requeridos")
 	}
 
-	var oldAlbum, oldAlbumArtist, oldTrackArtist, prevCover string
+	var oldAlbum, groupKey, prevCover string
 	err := d.reader().QueryRow(`
-		SELECT album, COALESCE(album_artist, ''), COALESCE(artist, ''), COALESCE(cover_url, '')
-		FROM tracks WHERE id = ?
-	`, albumID).Scan(&oldAlbum, &oldAlbumArtist, &oldTrackArtist, &prevCover)
+		SELECT t.album, `+albumGroupKeyExpr+`, COALESCE(t.cover_url, '')
+		FROM tracks t WHERE t.id = ?
+	`, albumID).Scan(&oldAlbum, &groupKey, &prevCover)
 	if err != nil || strings.TrimSpace(oldAlbum) == "" {
 		return "", fmt.Errorf("álbum no encontrado")
-	}
-
-	artistKey := strings.TrimSpace(oldAlbumArtist)
-	if artistKey == "" {
-		artistKey = strings.TrimSpace(oldTrackArtist)
 	}
 
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	if strings.TrimSpace(oldAlbumArtist) != "" {
-		_, err = d.conn.Exec(`
-			UPDATE tracks SET cover_url = ?, user_edited = 1
-			WHERE album = ? COLLATE NOCASE AND TRIM(COALESCE(album_artist, '')) = ? COLLATE NOCASE
-		`, cleanCover, oldAlbum, strings.TrimSpace(oldAlbumArtist))
-	} else {
-		_, err = d.conn.Exec(`
-			UPDATE tracks SET cover_url = ?, user_edited = 1
-			WHERE album = ? COLLATE NOCASE
-			  AND TRIM(COALESCE(album_artist, '')) = ''
-			  AND (? = '' OR TRIM(artist) = ? COLLATE NOCASE)
-		`, cleanCover, oldAlbum, artistKey, artistKey)
+	markEdited := 0
+	if strings.HasPrefix(cleanCover, "/api/covers/custom_") {
+		markEdited = 1
 	}
+
+	_, err = d.conn.Exec(`
+		UPDATE tracks
+		SET cover_url = ?,
+		    user_edited = CASE WHEN ? = 1 THEN 1 ELSE user_edited END
+		WHERE album = ? COLLATE NOCASE
+		  AND (CASE WHEN TRIM(COALESCE(album_artist, '')) != '' AND LOWER(TRIM(album_artist)) != LOWER(TRIM(artist)) THEN LOWER(TRIM(album_artist)) ELSE SUBSTR(path, 1, LENGTH(path) - LENGTH(filename)) END) = ?
+	`, cleanCover, markEdited, oldAlbum, groupKey)
 	if err != nil {
 		return "", err
 	}
 
-	_, _ = d.conn.Exec(`
-		UPDATE albums SET cover_url = ?
-		WHERE title = ? COLLATE NOCASE AND (? = '' OR artist = ? COLLATE NOCASE)
-	`, cleanCover, oldAlbum, artistKey, artistKey)
+	_, _ = d.conn.Exec(`UPDATE albums SET cover_url = ? WHERE title = ? COLLATE NOCASE`, cleanCover, oldAlbum)
 
 	d.BumpLibraryVersion()
 	return prevCover, nil

@@ -16,12 +16,12 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icon-180.png"/>
 
   <!-- Inicialización inmediata de tema (Evita destello FOUC antes del primer render) -->
-  <script src="/js/theme-init.js?v=40"></script>
+  <script src="/js/theme-init.js?v=41"></script>
 
   <!-- Hojas de estilo CSS modulares -->
-  <link rel="stylesheet" href="/css/app.css?v=40"/>
-  <link rel="stylesheet" href="/css/player.css?v=40"/>
-  <link rel="stylesheet" href="/css/views.css?v=40"/>
+  <link rel="stylesheet" href="/css/app.css?v=41"/>
+  <link rel="stylesheet" href="/css/player.css?v=41"/>
+  <link rel="stylesheet" href="/css/views.css?v=41"/>
 </head>
 <body>
   <div id="app">
@@ -84,6 +84,9 @@
       <div class="header-badges">
         <button id="btnHeaderNowPlaying" class="btn-secondary header-btn-pill" title="Ver reproductor a pantalla completa">
           <span>🎵</span> <span class="header-badge-text">Ahora Suena</span>
+        </button>
+        <button id="btnHeaderKioskVU" class="btn-secondary header-btn-pill" type="button" title="Modo Kiosco Hi-Fi con Vúmetros Analógicos (VU)">
+          <span>🎛️</span> <span class="header-badge-text">Vúmetros</span>
         </button>
         <button id="btnToggleWebStream" class="btn-secondary header-btn-pill" title="Escuchar la música en este móvil o PC">
           <span id="streamIndicatorIcon">📻</span> <span id="streamButtonText">Móvil</span>
@@ -296,8 +299,23 @@
             </p>
 
             <div class="eq-bands-box">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
                 <span style="font-size:0.76rem; font-weight:700; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.04em;">Ecualizador Gráfico 5 Bandas (±12 dB)</span>
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                  <select id="autoEqPresetSelect" class="filter-decade-select" style="height:30px; font-size:0.75rem;" aria-label="Perfiles AutoEQ para auriculares y cajas">
+                    <option value="">🎧 Perfiles AutoEQ...</option>
+                    <option value="eq:3,1,0,-1,2">Sennheiser HD 600 / HD 650 (Harman)</option>
+                    <option value="eq:1,0,1,-4,-3">Beyerdynamic DT 770 / DT 990 Pro</option>
+                    <option value="eq:-3,-2,2,3,1">Sony WH-1000XM4 / XM5 (Claridad)</option>
+                    <option value="eq:1,-1,2,3,1">Apple AirPods Max (Referencia)</option>
+                    <option value="eq:4,1,0,-2,1">HiFiMAN Sundara / Planar</option>
+                    <option value="eq:-2,-1,2,1,-1">Audio-Technica ATH-M50x</option>
+                    <option value="eq:4,2,0,-1,0">AKG K701 / K702</option>
+                    <option value="eq:2,0,0,1,2">Monitores de Estudio Cercanos</option>
+                    <option value="eq:3,2,0,-1,1">Cajas de Estantería Cálidas</option>
+                  </select>
+                  <button type="button" id="btnToggleBitPerfect" class="btn-secondary" style="height:30px; font-size:0.75rem; padding:0 10px;" title="Desactiva ReplayGain, Crossfade y EQ para entrega pura al DAC">⚡ Bit-Perfect Puro</button>
+                </div>
               </div>
               <div class="dsp-eq-curve-box" aria-hidden="true">
                 <svg id="dspEqCurveSvg" class="dsp-eq-curve-svg" viewBox="0 0 300 82" preserveAspectRatio="none">
@@ -654,6 +672,19 @@
               <span id="subsonicPassHint" style="font-size:0.74rem; color:var(--text-muted);"></span>
             </div>
           </div>
+
+          <!-- 4. Copia de Seguridad y Restauración en 1 Clic -->
+          <div class="settings-card" style="margin-top:12px;">
+            <div style="font-weight:700; font-size:0.95rem; margin-bottom:4px;">💾 Copia de Seguridad (1 Clic)</div>
+            <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:10px;">
+              Exporta o restaura tus playlists, favoritos, radios propias, podcasts y ediciones de metadatos.
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px;">
+              <button type="button" id="btnExportBackup" class="btn-secondary">⬇️ Descargar Backup (.json)</button>
+              <button type="button" id="btnImportBackup" class="btn-secondary">⬆️ Restaurar Backup</button>
+              <input type="file" id="inputBackupFile" accept=".json,application/json" style="display:none;"/>
+            </div>
+          </div>
         </div>
 
         <!-- Control por Voz Amazon Alexa / Echo Dot -->
@@ -801,7 +832,8 @@
           </button>
           
           <div class="np-badges">
-            <span class="badge-format" id="npHifiBadge">FLAC 96kHz</span>
+            <span class="badge-format" id="npHifiBadge" style="cursor:pointer;" title="Toca para abrir el Inspector de Ruta de Señal (Signal Path)">FLAC 96kHz</span>
+            <button type="button" class="badge-format" id="npBtnKioskVU" style="cursor:pointer;" title="Abrir Vúmetros Analógicos / Modo Kiosco">🎛️ VU</button>
             <button type="button" class="badge-format hidden" id="npBtnSpeed" style="cursor:pointer; background:rgba(16,185,129,0.18); border:1px solid #10b981; color:#34d399; font-weight:700;" title="Velocidad de reproducción (Podcast)">1.0x</button>
             <button type="button" class="badge-format" id="npBadgeLyrics" style="cursor:pointer; background:rgba(99,102,241,0.25); border:1px solid var(--accent); color:var(--accent-light); font-weight:700;">🎤 Letras</button>
           </div>
@@ -1141,8 +1173,85 @@
     </div>
   </div>
 
+  <!-- Modal Inspector de Ruta de Señal (Signal Path estilo Roon) -->
+  <div id="signalPathModal" class="dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="signalPathTitle">
+    <div class="dialog-sheet album-editor-sheet">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 id="signalPathTitle" class="dialog-title" style="margin:0;">🔬 Ruta de Señal Acústica</h3>
+        <button id="btnCloseSignalPath" class="btn-close-modal" type="button" aria-label="Cerrar">✕</button>
+      </div>
+      <div id="signalPathQualityBanner" class="signal-path-banner"></div>
+      <div id="signalPathSteps" class="signal-path-steps"></div>
+      <div style="display:flex; justify-content:space-between; gap:8px; margin-top:14px;">
+        <button type="button" id="btnModalBitPerfect" class="btn-primary" style="flex:1;">⚡ Modo Bit-Perfect Puro</button>
+        <button type="button" id="btnCloseSignalPathBottom" class="btn-secondary">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pantalla Kiosco / Vúmetros Analógicos Estéreo (VU Meter) -->
+  <div id="kioskVuModal" class="kiosk-vu-overlay hidden" role="dialog" aria-modal="true" aria-label="Modo Kiosco Hi-Fi con Vúmetros">
+    <div class="kiosk-vu-topbar">
+      <div class="kiosk-clock" id="kioskClockText">00:00</div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <span class="badge-format" id="kioskSignalBadge">HI-FI STUDIO</span>
+        <button type="button" id="btnCloseKioskVU" class="btn-close-modal" aria-label="Salir de modo Kiosco">✕</button>
+      </div>
+    </div>
+    <div class="kiosk-vu-body">
+      <div class="kiosk-artwork-col">
+        <img id="kioskCoverImg" src="/assets/default-cover.svg" alt="Portada" class="kiosk-cover-img"/>
+        <div class="kiosk-track-meta">
+          <div id="kioskTrackTitle" class="kiosk-track-title">AuraBox Studio</div>
+          <div id="kioskTrackArtist" class="kiosk-track-artist">Listo para reproducir</div>
+        </div>
+        <div class="kiosk-transport-row">
+          <button type="button" id="kioskBtnPrev" class="btn-icon" aria-label="Anterior">⏮</button>
+          <button type="button" id="kioskBtnPlay" class="btn-primary" style="min-width:96px; border-radius:var(--radius-full);">⏯ Play</button>
+          <button type="button" id="kioskBtnNext" class="btn-icon" aria-label="Siguiente">⏭</button>
+        </div>
+      </div>
+      <div class="kiosk-meters-col">
+        <div class="vu-meter-card">
+          <div class="vu-meter-header"><span>CH L — ANALOG VU</span><span id="vuDbLeft">-20 dB</span></div>
+          <svg viewBox="0 0 240 130" class="vu-meter-svg">
+            <path d="M 24 110 A 96 96 0 0 1 178 34" fill="none" stroke="#94a3b8" stroke-width="3"/>
+            <path d="M 178 34 A 96 96 0 0 1 216 110" fill="none" stroke="#ef4444" stroke-width="4"/>
+            <text x="26" y="96" fill="#94a3b8" font-size="9" font-family="monospace">-20</text>
+            <text x="72" y="48" fill="#94a3b8" font-size="9" font-family="monospace">-7</text>
+            <text x="118" y="34" fill="#94a3b8" font-size="9" font-family="monospace">-3</text>
+            <text x="165" y="44" fill="#f87171" font-size="9" font-weight="bold" font-family="monospace">0</text>
+            <text x="198" y="78" fill="#ef4444" font-size="9" font-weight="bold" font-family="monospace">+3</text>
+            <text x="120" y="92" text-anchor="middle" fill="#f59e0b" font-size="13" font-weight="bold" letter-spacing="3">VU</text>
+            <g id="vuNeedleLeft" transform="rotate(-48 120 116)">
+              <line x1="120" y1="116" x2="120" y2="24" stroke="#f8fafc" stroke-width="2.2" stroke-linecap="round"/>
+            </g>
+            <circle cx="120" cy="116" r="6" fill="#f59e0b"/>
+          </svg>
+        </div>
+        <div class="vu-meter-card">
+          <div class="vu-meter-header"><span>CH R — ANALOG VU</span><span id="vuDbRight">-20 dB</span></div>
+          <svg viewBox="0 0 240 130" class="vu-meter-svg">
+            <path d="M 24 110 A 96 96 0 0 1 178 34" fill="none" stroke="#94a3b8" stroke-width="3"/>
+            <path d="M 178 34 A 96 96 0 0 1 216 110" fill="none" stroke="#ef4444" stroke-width="4"/>
+            <text x="26" y="96" fill="#94a3b8" font-size="9" font-family="monospace">-20</text>
+            <text x="72" y="48" fill="#94a3b8" font-size="9" font-family="monospace">-7</text>
+            <text x="118" y="34" fill="#94a3b8" font-size="9" font-weight="bold" font-family="monospace">-3</text>
+            <text x="165" y="44" fill="#f87171" font-size="9" font-weight="bold" font-family="monospace">0</text>
+            <text x="198" y="78" fill="#ef4444" font-size="9" font-weight="bold" font-family="monospace">+3</text>
+            <text x="120" y="92" text-anchor="middle" fill="#f59e0b" font-size="13" font-weight="bold" letter-spacing="3">VU</text>
+            <g id="vuNeedleRight" transform="rotate(-48 120 116)">
+              <line x1="120" y1="116" x2="120" y2="24" stroke="#f8fafc" stroke-width="2.2" stroke-linecap="round"/>
+            </g>
+            <circle cx="120" cy="116" r="6" fill="#f59e0b"/>
+          </svg>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts ES Modules Nativos (Sin dependencias ni Node.js) -->
-  <script type="module" src="/js/app.js?v=40"></script>
+  <script type="module" src="/js/app.js?v=41"></script>
 </body>
 </html>
 
