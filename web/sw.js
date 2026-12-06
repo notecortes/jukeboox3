@@ -2,7 +2,7 @@
 // AuraBox Service Worker - PWA Caching & Offline Recovery
 // =====================================================================
 
-const CACHE_NAME = 'aurabox-v38';
+const CACHE_NAME = 'aurabox-v39';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
@@ -20,7 +20,9 @@ const STATIC_ASSETS = [
   '/js/lyrics.js',
   '/js/views.js',
   '/js/visualizer.js',
-  '/assets/default-cover.svg'
+  '/assets/default-cover.svg',
+  '/assets/icon-192.png',
+  '/assets/icon-512.png'
 ];
 
 // shouldBypassServiceWorker determina si una solicitud debe ir directa a red sin caché ni intercepción.

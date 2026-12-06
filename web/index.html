@@ -2,7 +2,7 @@
 <html lang="es" data-theme="dark">
 <head>
   <meta charset="UTF-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
   <title>AuraBox Acoustic Engine — Hi-Res Audio Jukebox</title>
   
   <!-- Configuración PWA y Navegadores Móviles -->
@@ -11,21 +11,17 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
   <meta name="apple-mobile-web-app-title" content="AuraBox"/>
   <link rel="manifest" href="/manifest.json"/>
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png"/>
   <link rel="icon" type="image/svg+xml" href="/assets/default-cover.svg"/>
-  <link rel="apple-touch-icon" href="/assets/default-cover.svg"/>
-
-  <!-- Preconexión tipográfica con fallback seguro local -->
-  <link rel="preconnect" href="https://fonts.googleapis.com"/>
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/icon-180.png"/>
 
   <!-- Inicialización inmediata de tema (Evita destello FOUC antes del primer render) -->
-  <script src="/js/theme-init.js?v=38"></script>
+  <script src="/js/theme-init.js?v=39"></script>
 
   <!-- Hojas de estilo CSS modulares -->
-  <link rel="stylesheet" href="/css/app.css?v=38"/>
-  <link rel="stylesheet" href="/css/player.css?v=38"/>
-  <link rel="stylesheet" href="/css/views.css?v=38"/>
+  <link rel="stylesheet" href="/css/app.css?v=39"/>
+  <link rel="stylesheet" href="/css/player.css?v=39"/>
+  <link rel="stylesheet" href="/css/views.css?v=39"/>
 </head>
 <body>
   <div id="app">
@@ -119,6 +115,7 @@
           <button class="sub-tab-btn" data-subtab="radios">Radios</button>
           <button class="sub-tab-btn" data-subtab="podcasts">Podcasts</button>
           <button class="sub-tab-btn" data-subtab="folders">Carpetas</button>
+          <button class="sub-tab-btn" data-subtab="stats">Resumen</button>
         </div>
 
         <div id="libraryContent">
@@ -294,6 +291,14 @@
             <div class="eq-bands-box">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
                 <span style="font-size:0.76rem; font-weight:700; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.04em;">Ecualizador Gráfico 5 Bandas (±12 dB)</span>
+              </div>
+              <div class="dsp-eq-curve-box" aria-hidden="true">
+                <svg id="dspEqCurveSvg" class="dsp-eq-curve-svg" viewBox="0 0 300 82" preserveAspectRatio="none">
+                  <line x1="0" y1="41" x2="300" y2="41" stroke="rgba(148,163,184,0.28)" stroke-dasharray="4 4" stroke-width="1"/>
+                  <path id="dspEqCurveArea" d="M 15 41 L 285 41 L 285 82 L 15 82 Z" fill="rgba(56,189,248,0.14)"/>
+                  <path id="dspEqCurvePath" d="M 15 41 L 82 41 L 150 41 L 218 41 L 285 41" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+                  <g id="dspEqCurveDots"></g>
+                </svg>
               </div>
               <div class="eq-bands-list" id="eqBandsList">
                 <div class="eq-band-row">
@@ -982,8 +987,47 @@
     </div>
   </div>
 
+  <!-- Modal Editor de Metadatos y Carátula de Álbum -->
+  <div id="albumEditorModal" class="dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="albumEditorTitle">
+    <div class="dialog-sheet album-editor-sheet">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+        <h3 id="albumEditorTitle" class="dialog-title" style="margin:0;">✏️ Editar Álbum</h3>
+        <button id="btnCloseAlbumEditor" class="btn-close-modal" type="button" aria-label="Cerrar">✕</button>
+      </div>
+      <form id="formAlbumEditor" class="album-editor-form">
+        <input type="hidden" id="editAlbumId" value=""/>
+        <label class="editor-field">
+          <span>Título del álbum</span>
+          <input type="text" id="editAlbumTitle" required maxlength="250"/>
+        </label>
+        <label class="editor-field">
+          <span>Artista</span>
+          <input type="text" id="editAlbumArtist" required maxlength="250"/>
+        </label>
+        <div class="editor-field-row">
+          <label class="editor-field">
+            <span>Año</span>
+            <input type="number" id="editAlbumYear" min="0" max="2100" placeholder="Ej. 1973"/>
+          </label>
+          <label class="editor-field">
+            <span>Género</span>
+            <input type="text" id="editAlbumGenre" maxlength="120" placeholder="Ej. Rock"/>
+          </label>
+        </div>
+        <label class="editor-field">
+          <span>Subir carátula personalizada (JPG/PNG, máx. 5 MB)</span>
+          <input type="file" id="editAlbumCoverFile" accept="image/jpeg,image/png"/>
+        </label>
+        <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:14px;">
+          <button type="button" id="btnCancelAlbumEditor" class="btn-secondary">Cancelar</button>
+          <button type="submit" id="btnSaveAlbumEditor" class="btn-primary">Guardar cambios</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Scripts ES Modules Nativos (Sin dependencias ni Node.js) -->
-  <script type="module" src="/js/app.js?v=38"></script>
+  <script type="module" src="/js/app.js?v=39"></script>
 </body>
 </html>
 

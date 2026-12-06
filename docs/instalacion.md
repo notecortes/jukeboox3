@@ -546,3 +546,29 @@ fi
 
 # Reconstruir aurabox y mpd de uno en uno para cuidar la RAM de la Pi
 sudo COMPOSE_PARALLEL_LIMIT=1 docker compose up -d --build
+
+
+---
+
+## 📡 Receptores Hi-Fi Opcionales (AirPlay, Spotify Connect y Multiroom)
+
+AuraBox incluye perfiles opcionales en `docker-compose.yml` que consumen **0 MB de RAM** si no los activas. Puedes habilitarlos individualmente cuando los necesites:
+
+```bash
+# Activar receptor AirPlay (iPhone / iPad / Mac)
+docker compose --profile airplay up -d
+
+# Activar receptor Spotify Connect (320 kbps)
+docker compose --profile spotify up -d
+
+# Activar servidor Multiroom Snapcast (puertos 4084-4086)
+docker compose --profile multiroom up -d
+
+# Activar varios a la vez
+docker compose --profile airplay --profile spotify up -d
+```
+
+Variables opcionales en `.env`:
+- `AIRPLAY_NAME=AuraBox AirPlay`
+- `SPOTIFY_NAME=AuraBox Connect`
+- `ALSA_OUTPUT_DEVICE=default` (o el dispositivo ALSA concreto, ej. `hw:1,0`)

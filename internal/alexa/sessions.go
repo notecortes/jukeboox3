@@ -24,6 +24,8 @@ type EchoSession struct {
 	Queue         []db.Track
 	CurrentIndex  int
 	CurrentToken  string
+	PendingIndex  int
+	PendingToken  string
 	LastOffsetMs  int64
 	Playing       bool
 	UpdatedAt     time.Time
@@ -95,6 +97,8 @@ func (s *SessionStore) SetQueue(deviceID string, tracks []db.Track, startIdx int
 	sess.Queue = copied
 	sess.CurrentIndex = startIdx
 	sess.CurrentToken = token
+	sess.PendingIndex = -1
+	sess.PendingToken = ""
 	sess.LastOffsetMs = offsetMs
 	sess.Playing = true
 	sess.DefaultTarget = TargetAlexa
@@ -137,7 +141,7 @@ func (s *SessionStore) Advance(deviceID string) (db.Track, string, bool) {
 	return sess.Queue[nextIdx], sess.CurrentToken, true
 }
 
-// PeekNext obtiene la siguiente pista pendiente tras el token actual sin modificar aún CurrentIndex ni borrar el previo.
+// PeekNextForEnqueue obtiene la siguiente pista pendiente sin modificar CurrentIndex hasta que Alexa confirme PlaybackStarted.
 func (s *SessionStore) PeekNextForEnqueue(deviceID, currentToken string) (db.Track, string, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,26 +150,24 @@ func (s *SessionStore) PeekNextForEnqueue(deviceID, currentToken string) (db.Tra
 		return db.Track{}, "", "", false
 	}
 	idx := sess.CurrentIndex
-	if currentToken != "" && sess.CurrentToken != currentToken {
-		for i := range sess.Queue {
-			if i == sess.CurrentIndex+1 {
-				idx = i
-				break
-			}
-		}
+	if currentToken != "" && sess.PendingToken == currentToken && sess.PendingIndex >= 0 && sess.PendingIndex < len(sess.Queue) {
+		idx = sess.PendingIndex
 	}
 	nextIdx := idx + 1
 	if nextIdx >= len(sess.Queue) {
 		return db.Track{}, "", "", false
 	}
-	nextToken := s.makeToken(nextIdx, sess.Queue[nextIdx].ID)
 	prevToken := currentToken
 	if prevToken == "" {
 		prevToken = sess.CurrentToken
 	}
-	sess.CurrentIndex = nextIdx
-	sess.CurrentToken = nextToken
-	sess.LastOffsetMs = 0
+	// Si ya se encoló esta misma transición, devolver el mismo token de forma idempotente
+	if sess.PendingIndex == nextIdx && sess.PendingToken != "" {
+		return sess.Queue[nextIdx], sess.PendingToken, prevToken, true
+	}
+	nextToken := s.makeToken(nextIdx, sess.Queue[nextIdx].ID)
+	sess.PendingIndex = nextIdx
+	sess.PendingToken = nextToken
 	sess.UpdatedAt = time.Now()
 	return sess.Queue[nextIdx], nextToken, prevToken, true
 }
@@ -208,7 +210,7 @@ func (s *SessionStore) MarkPaused(deviceID, token string, offsetMs int64) {
 	sess.UpdatedAt = time.Now()
 }
 
-// MarkStarted actualiza el token y estado activo cuando AudioPlayer confirma inicio de pista.
+// MarkStarted actualiza el token y promueve la pista pendiente cuando AudioPlayer confirma inicio de pista.
 func (s *SessionStore) MarkStarted(deviceID, token string, offsetMs int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -216,7 +218,12 @@ func (s *SessionStore) MarkStarted(deviceID, token string, offsetMs int64) {
 	if !ok {
 		return
 	}
-	if token != "" {
+	if token != "" && token == sess.PendingToken && sess.PendingIndex >= 0 && sess.PendingIndex < len(sess.Queue) {
+		sess.CurrentIndex = sess.PendingIndex
+		sess.CurrentToken = token
+		sess.PendingIndex = -1
+		sess.PendingToken = ""
+	} else if token != "" {
 		sess.CurrentToken = token
 	}
 	if offsetMs >= 0 {

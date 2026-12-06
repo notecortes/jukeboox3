@@ -95,12 +95,19 @@ function setupNowPlayingGestures() {
   grabber.addEventListener('click', closeNowPlaying);
 }
 
-// openNowPlaying despliega la vista Now Playing a pantalla completa.
+// openNowPlaying despliega la vista Now Playing a pantalla completa registrando estado en el historial del navegador.
 export function openNowPlaying() {
   const modal = document.getElementById('nowPlayingModal');
-  if (modal) {
+  if (modal && !state.ui.isNowPlayingOpen) {
     modal.classList.add('open');
     state.ui.isNowPlayingOpen = true;
+    if (window.history && typeof window.history.pushState === 'function') {
+      try {
+        window.history.pushState({ nowPlaying: true, tab: state.ui.activeTab }, '', `#now-playing`);
+      } catch (e) {
+        // Ignorar en contextos restringidos
+      }
+    }
     renderNowPlaying();
     notifyListeners('now_playing_toggled', true);
   }

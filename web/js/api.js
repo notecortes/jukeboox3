@@ -4,15 +4,16 @@
 
 const API_BASE = '/api';
 
-// requestHelper ejecuta peticiones HTTP fetch con manejo de errores y JSON parsing.
+// requestHelper ejecuta peticiones HTTP fetch con manejo de errores, preservando cabeceras personalizadas y JSON parsing.
 async function requestHelper(endpoint, options = {}) {
   try {
+    const mergedHeaders = {
+      'Content-Type': 'application/json',
+      ...(options.headers || {})
+    };
     const res = await fetch(`${API_BASE}${endpoint}`, {
-      headers: {
-        'Content-Type': 'application/json',
-        ...(options.headers || {})
-      },
-      ...options
+      ...options,
+      headers: mergedHeaders
     });
     if (!res.ok) {
       const errText = await res.text();
@@ -625,6 +626,36 @@ export function importPlaylistM3U(name, fileOrContent) {
     method: 'POST',
     body: JSON.stringify({ name, content: fileOrContent })
   });
+}
+
+// getStats consulta las estadísticas personales de escucha («Tu Resumen Musical») filtradas por días (0 = todo el historial).
+export function getStats(days = 0) {
+  const qs = days > 0 ? `?days=${encodeURIComponent(days)}` : '';
+  return requestHelper(`/stats${qs}`);
+}
+
+// updateAlbumMetadata actualiza título, artista, género y año de un álbum en SQLite sin tocar ficheros de solo lectura.
+export function updateAlbumMetadata(payload) {
+  return requestHelper('/library/album/metadata', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+// uploadAlbumCover sube una carátula personalizada (JPEG/PNG hasta 5 MB) para un álbum en el servidor.
+export async function uploadAlbumCover(albumId, file) {
+  const formData = new FormData();
+  formData.append('album_id', albumId);
+  formData.append('cover', file);
+  const res = await fetch(`${API_BASE}/library/album/cover`, {
+    method: 'POST',
+    body: formData
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `Error ${res.status}`);
+  }
+  return res.json();
 }
 
 

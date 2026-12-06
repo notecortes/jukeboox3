@@ -742,9 +742,20 @@ func isMPDAckError(err error) bool {
 	return err != nil && strings.HasPrefix(err.Error(), "mpd ack error:")
 }
 
+// isExternalHTTPPath indica de forma insensible a mayúsculas si una ruta corresponde a un stream HTTP/HTTPS.
+func isExternalHTTPPath(p string) bool {
+	lower := strings.ToLower(strings.TrimSpace(p))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+// isLocalLibraryTrack devuelve true únicamente para pistas locales/NAS/USB (excluyendo radios y episodios de podcast).
+func isLocalLibraryTrack(t *db.Track) bool {
+	return t != nil && t.ID > 0 && t.Source != "podcast" && t.Source != "radio"
+}
+
 // addTrackToMPD añade una pista a MPD usando su ruta relativa y actualizando el directorio en MPD si no ha sido indexado.
 func (c *Client) addTrackToMPD(t db.Track) error {
-	if strings.HasPrefix(t.Path, "http://") || strings.HasPrefix(t.Path, "https://") {
+	if isExternalHTTPPath(t.Path) {
 		resolvedURLs, err := ResolveStreamURLs(t.Path)
 		if err != nil {
 			return err
@@ -760,6 +771,9 @@ func (c *Client) addTrackToMPD(t db.Track) error {
 		return lastErr
 	}
 
+	if strings.Contains(t.Path, "://") {
+		return fmt.Errorf("esquema URI no permitido en pista local")
+	}
 	relPath, _ := localMPDURIs(t.Path)
 	if relPath == "" {
 		return fmt.Errorf("ruta de pista vacía")
@@ -788,7 +802,7 @@ func (c *Client) addTrackToMPDAt(t db.Track, pos int) error {
 		posSuffix = fmt.Sprintf(" %d", pos)
 	}
 
-	if strings.HasPrefix(t.Path, "http://") || strings.HasPrefix(t.Path, "https://") {
+	if isExternalHTTPPath(t.Path) {
 		resolvedURLs, err := ResolveStreamURLs(t.Path)
 		if err != nil {
 			return err
@@ -804,6 +818,9 @@ func (c *Client) addTrackToMPDAt(t db.Track, pos int) error {
 		return lastErr
 	}
 
+	if strings.Contains(t.Path, "://") {
+		return fmt.Errorf("esquema URI no permitido en pista local")
+	}
 	relPath, _ := localMPDURIs(t.Path)
 	if relPath == "" {
 		return fmt.Errorf("ruta de pista vacía")
@@ -1436,7 +1453,7 @@ func (c *Client) syncStatusFromMPD() bool {
 			c.state.Duration = c.state.CurrentTrack.Duration
 		}
 		trackChanged = true
-		if c.state.CurrentTrack.ID > 0 {
+		if isLocalLibraryTrack(c.state.CurrentTrack) {
 			recordTrackID = c.state.CurrentTrack.ID
 			if duration > 0 {
 				durUpdateTrackID = c.state.CurrentTrack.ID
@@ -1571,18 +1588,20 @@ func (c *Client) syncStatusFromMPD() bool {
 		}
 	}
 
+	sleepTrackEndStopped := false
 	if c.state.SleepTimerMode == "track_end" && prevStatus == "play" && mpdState == "stop" && mpdErr == "" && !needEmptyResync {
 		c.state.SleepTimerMode = ""
 		c.state.SleepTimerSec = 0
 		c.sleepEndsAt = time.Time{}
 		c.sleepTrackIdx = -1
 		c.sleepTrackPath = ""
+		sleepTrackEndStopped = true
 		stateChanged = true
 	}
 
 	// Autoplay / Radio infinita:
-	// Caso A (Pre-append): Si está sonando el último tema de la cola, faltan <= 8 segundos y no está en repetición
-	if mpdState == "play" && !wasLiveStream && !c.state.Repeat && c.autoplayEnabled.Load() && !c.autoplayRunning.Load() {
+	// Caso A (Pre-append): Si está sonando el último tema de la cola, faltan <= 8 segundos y no hay temporizador de fin de pista
+	if mpdState == "play" && !wasLiveStream && !c.state.Repeat && c.state.SleepTimerMode != "track_end" && c.autoplayEnabled.Load() && !c.autoplayRunning.Load() {
 		currIdx := c.state.CurrentIndex
 		if currIdx >= 0 && currIdx == currQLen-1 && currQLen > 0 {
 			rem := duration - elapsed
@@ -1594,13 +1613,19 @@ func (c *Client) syncStatusFromMPD() bool {
 	}
 
 	// Caso B (Post-stop): Si la cola terminó de reproducirse de forma natural (stop sin error y sin temporizador de apagado)
-	if !needEmptyResync && !needRadioReconnect && !needTrackSkip &&
+	if !needEmptyResync && !needRadioReconnect && !needTrackSkip && !sleepTrackEndStopped &&
 		prevStatus == "play" && mpdState == "stop" && mpdErr == "" && !wasLiveStream && !c.state.Repeat &&
 		c.autoplayEnabled.Load() && !c.autoplayRunning.Load() && currQLen > 0 &&
-		c.state.CurrentIndex >= currQLen-1 && time.Since(lastCtrlTime) > 2*time.Second &&
+		c.state.CurrentIndex == currQLen-1 && time.Since(lastCtrlTime) > 2*time.Second &&
 		time.Since(c.lastAutoplayAt) > 10*time.Second {
 		autoplayTrack = c.queue[c.state.CurrentIndex]
 		needAutoplayPostStop = true
+	}
+	var coverCandidate *db.Track
+	coverFetcherFn := c.coverFetcher
+	if trackChanged && coverFetcherFn != nil && c.state.CurrentTrack != nil {
+		copied := *c.state.CurrentTrack
+		coverCandidate = &copied
 	}
 	c.mu.Unlock()
 
@@ -1637,11 +1662,8 @@ func (c *Client) syncStatusFromMPD() bool {
 
 	if trackChanged || stateChanged {
 		c.broadcastState()
-		if trackChanged && c.coverFetcher != nil && c.state.CurrentTrack != nil {
-			cur := *c.state.CurrentTrack
-			if cur.CoverURL == "" || cur.CoverURL == "/assets/default-cover.svg" {
-				c.triggerAsyncCoverSearch(cur)
-			}
+		if coverCandidate != nil && (coverCandidate.CoverURL == "" || coverCandidate.CoverURL == "/assets/default-cover.svg") {
+			c.triggerAsyncCoverSearch(*coverCandidate)
 		}
 	}
 
@@ -2514,8 +2536,11 @@ func (c *Client) Prev() {
 	c.broadcastState()
 }
 
-// Seek desplaza la reproducción actual al segundo especificado.
+// Seek desplaza la reproducción actual al segundo especificado validando valores numéricos finitos.
 func (c *Client) Seek(seconds float64) {
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return
+	}
 	c.mu.Lock()
 	if seconds < 0 {
 		seconds = 0
@@ -2668,6 +2693,7 @@ func (c *Client) ReplaceQueue(tracks []db.Track, autoPlay bool) {
 		c.state.Status = "stop"
 	}
 	firstID := first.ID
+	firstIsLocal := isLocalLibraryTrack(&first)
 	tracksCopy := make([]db.Track, len(c.queue))
 	copy(tracksCopy, c.queue)
 	c.markControlUpdate()
@@ -2676,7 +2702,7 @@ func (c *Client) ReplaceQueue(tracks []db.Track, autoPlay bool) {
 	c.broadcastQueue()
 	c.broadcastState()
 
-	if autoPlay && firstID > 0 {
+	if autoPlay && firstIsLocal && firstID > 0 {
 		id := firstID
 		c.enqueuePersist(func() {
 			_ = c.database.RecordPlayback(id)
@@ -4182,23 +4208,30 @@ func (c *Client) IsAutoplayEnabled() bool {
 	return c.autoplayEnabled.Load()
 }
 
-// SetAutoplayProvider registra el generador de pistas similares (Smart Mix / recomendaciones de catálogo).
+// SetAutoplayProvider registra el generador de pistas similares de forma segura para concurrencia.
 func (c *Client) SetAutoplayProvider(fn AutoplayProvider) {
+	c.mu.Lock()
 	c.autoplayProvider = fn
+	c.mu.Unlock()
 }
 
 // triggerAutoplay genera y anexa canciones recomendadas basadas en el artista de la pista semilla.
 func (c *Client) triggerAutoplay(targetTrack db.Track, playNow bool) bool {
-	if !c.autoplayEnabled.Load() || c.autoplayProvider == nil {
+	c.mu.Lock()
+	provider := c.autoplayProvider
+	c.mu.Unlock()
+	if !c.autoplayEnabled.Load() || provider == nil {
 		return false
 	}
 	if !c.autoplayRunning.CompareAndSwap(false, true) {
 		return false
 	}
 
+	c.mu.Lock()
 	c.lastAutoplayAt = time.Now()
+	c.mu.Unlock()
 
-	go func(lastTrack db.Track, mustPlay bool) {
+	go func(lastTrack db.Track, mustPlay bool, fn AutoplayProvider) {
 		defer c.autoplayRunning.Store(false)
 
 		artist := strings.TrimSpace(lastTrack.Artist)
@@ -4207,7 +4240,7 @@ func (c *Client) triggerAutoplay(targetTrack db.Track, playNow bool) bool {
 		}
 
 		// Consultar el proveedor de recomendaciones
-		recommended, err := c.autoplayProvider(lastTrack)
+		recommended, err := fn(lastTrack)
 		if err != nil || len(recommended) == 0 {
 			log.Printf("[Autoplay] No se encontraron pistas similares para '%s': %v", artist, err)
 			return
@@ -4257,7 +4290,7 @@ func (c *Client) triggerAutoplay(targetTrack db.Track, playNow bool) bool {
 				"start_index": oldQLen,
 			})
 		}
-	}(targetTrack, playNow)
+	}(targetTrack, playNow, provider)
 
 	return true
 }
@@ -4355,9 +4388,11 @@ func (c *Client) UpdateCurrentTrackCoverIfAlbumMatches(albumTitle, coverURL stri
 	}
 }
 
-// SetCoverFetcher asigna la función de resolución asíncrona de carátulas para pistas sin portada.
+// SetCoverFetcher asigna la función de resolución asíncrona de carátulas de forma segura para concurrencia.
 func (c *Client) SetCoverFetcher(fn func(ctx context.Context, title, artist, album string) (string, error)) {
+	c.mu.Lock()
 	c.coverFetcher = fn
+	c.mu.Unlock()
 }
 
 // UpdateTrackCoverInQueue actualiza la URL de carátula para la pista actual y en cola si coincide la ruta o título.

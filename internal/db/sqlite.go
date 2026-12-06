@@ -51,7 +51,7 @@ func InitDB(dbPath string) (*DB, error) {
 		}
 	}
 
-	dsn := fmt.Sprintf("%s?_journal_mode=WAL&_busy_timeout=10000&_synchronous=NORMAL&_cache_size=-16000&_foreign_keys=ON", dbPath)
+	dsn := fmt.Sprintf("%s?_journal_mode=WAL&_busy_timeout=10000&_synchronous=NORMAL&_cache_size=-6000&_foreign_keys=ON", dbPath)
 	if isMemory {
 		dsn = dbPath
 	}
@@ -65,13 +65,13 @@ func InitDB(dbPath string) (*DB, error) {
 	conn.SetMaxIdleConns(1)
 	conn.SetConnMaxLifetime(time.Hour)
 
-	// Pragmas obligatorios para máxima velocidad, bajo consumo de RAM y resistencia a caídas
+	// Pragmas obligatorios para máxima velocidad, bajo consumo de RAM CGo y resistencia a caídas
 	pragmas := []string{
 		"PRAGMA journal_mode = WAL;",
 		"PRAGMA synchronous = NORMAL;",
 		"PRAGMA busy_timeout = 10000;",
-		"PRAGMA cache_size = -16000;", // 16MB de memoria caché controlada (ideal para Raspberry Pi)
-		"PRAGMA mmap_size = 33554432;", // 32MB de lectura en memoria virtual sin copia de kernel
+		"PRAGMA cache_size = -6000;", // 6MB de memoria caché controlada (protege cgroup 256MB en Raspberry Pi)
+		"PRAGMA mmap_size = 0;",      // Evitar contabilidad de páginas mmap sobre el límite de memoria del contenedor
 		"PRAGMA temp_store = MEMORY;",
 		"PRAGMA wal_autocheckpoint = 500;",
 	}
@@ -83,20 +83,20 @@ func InitDB(dbPath string) (*DB, error) {
 	if isMemory {
 		readConn = conn
 	} else {
-		readDSN := fmt.Sprintf("%s?_journal_mode=WAL&_busy_timeout=10000&_synchronous=NORMAL&_cache_size=-8000&_foreign_keys=ON", dbPath)
+		readDSN := fmt.Sprintf("%s?_journal_mode=WAL&_busy_timeout=10000&_synchronous=NORMAL&_cache_size=-3000&_foreign_keys=ON", dbPath)
 		readConn, err = sql.Open("sqlite3", readDSN)
 		if err != nil {
 			conn.Close()
 			return nil, fmt.Errorf("error al abrir pool de lectura SQLite: %w", err)
 		}
-		// Pool concurrente de lectura para que SELECT nunca espere a escaneos o checkpoints WAL
-		readConn.SetMaxOpenConns(4)
-		readConn.SetMaxIdleConns(4)
+		// Pool concurrente acotado (2 lectores x 3MB) para mantener CGo bajo en Raspberry Pi
+		readConn.SetMaxOpenConns(2)
+		readConn.SetMaxIdleConns(2)
 		readConn.SetConnMaxLifetime(time.Hour)
 		for _, p := range []string{
 			"PRAGMA busy_timeout = 10000;",
-			"PRAGMA cache_size = -8000;",
-			"PRAGMA mmap_size = 33554432;",
+			"PRAGMA cache_size = -3000;",
+			"PRAGMA mmap_size = 0;",
 			"PRAGMA temp_store = MEMORY;",
 		} {
 			_, _ = readConn.Exec(p)
@@ -156,6 +156,10 @@ func (d *DB) createSchema() error {
 	CREATE INDEX IF NOT EXISTS idx_tracks_genre ON tracks(genre);
 	CREATE INDEX IF NOT EXISTS idx_tracks_favorite ON tracks(favorite);
 	CREATE INDEX IF NOT EXISTS idx_tracks_created ON tracks(created_at DESC);
+	CREATE INDEX IF NOT EXISTS idx_tracks_source ON tracks(source);
+	CREATE INDEX IF NOT EXISTS idx_tracks_duration ON tracks(duration);
+	CREATE INDEX IF NOT EXISTS idx_tracks_play_stats ON tracks(play_count DESC, last_played DESC);
+	CREATE INDEX IF NOT EXISTS idx_tracks_path_year ON tracks(path, year);
 
 	CREATE TABLE IF NOT EXISTS artists (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -316,17 +320,23 @@ func (d *DB) createSchema() error {
 	CREATE TRIGGER IF NOT EXISTS tracks_ad AFTER DELETE ON tracks BEGIN
 		INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, album, genre) VALUES('delete', old.id, old.title, old.artist, old.album, old.genre);
 	END;
-	CREATE TRIGGER IF NOT EXISTS tracks_au AFTER UPDATE ON tracks BEGIN
+	DROP TRIGGER IF EXISTS tracks_au;
+	CREATE TRIGGER tracks_au AFTER UPDATE OF title, artist, album, genre ON tracks BEGIN
 		INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, album, genre) VALUES('delete', old.id, old.title, old.artist, old.album, old.genre);
 		INSERT INTO tracks_fts(rowid, title, artist, album, genre) VALUES (new.id, new.title, new.artist, new.album, new.genre);
 	END;
+	CREATE INDEX IF NOT EXISTS idx_playback_history_track ON playback_history(track_id);
+	CREATE INDEX IF NOT EXISTS idx_playback_history_played ON playback_history(played_at DESC);
 	`
 	if _, ftsErr := d.conn.Exec(ftsSchema); ftsErr == nil {
 		d.hasFTS5 = true
-		var ftsCount int
-		_ = d.conn.QueryRow("SELECT COUNT(*) FROM tracks_fts").Scan(&ftsCount)
-		if ftsCount == 0 {
-			_, _ = d.conn.Exec("INSERT OR IGNORE INTO tracks_fts(rowid, title, artist, album, genre) SELECT id, title, artist, album, genre FROM tracks")
+		var trackCount, ftsDocCount int
+		_ = d.conn.QueryRow("SELECT COUNT(*) FROM tracks").Scan(&trackCount)
+		_ = d.conn.QueryRow("SELECT COUNT(*) FROM tracks_fts_docsize").Scan(&ftsDocCount)
+		if trackCount > 0 && ftsDocCount < trackCount {
+			if _, rbErr := d.conn.Exec("INSERT INTO tracks_fts(tracks_fts) VALUES('rebuild')"); rbErr == nil {
+				log.Printf("[DB] Índice FTS5 reconstruido automáticamente (%d -> %d pistas)", ftsDocCount, trackCount)
+			}
 		}
 	} else {
 		d.hasFTS5 = false
@@ -805,7 +815,7 @@ func (d *DB) GetAlbumsFiltered(minTracksExclusive int) ([]Album, error) {
 			CASE 
 				WHEN COUNT(DISTINCT t.artist) > 1 THEN 
 					CASE 
-						WHEN MAX(t.album_artist) != '' AND MAX(t.album_artist) != MAX(t.artist) THEN MAX(t.album_artist)
+						WHEN MAX(TRIM(COALESCE(t.album_artist, ''))) != '' THEN MAX(TRIM(t.album_artist))
 						ELSE 'Varios Artistas'
 					END
 				ELSE MAX(t.artist)
@@ -816,10 +826,14 @@ func (d *DB) GetAlbumsFiltered(minTracksExclusive int) ([]Album, error) {
 			COUNT(t.id) as track_count,
 			COALESCE(SUM(t.duration), 0) as total_duration,
 			MAX(t.source) as source,
-			MAX(t.id) as added_seq
+			MAX(t.id) as added_seq,
+			MAX(UPPER(COALESCE(t.format, ''))) as format,
+			MAX(COALESCE(t.sample_rate, 0)) as max_sample_rate,
+			MAX(COALESCE(t.bitrate, 0)) as max_bitrate,
+			COALESCE(SUM(t.play_count), 0) as play_count
 		FROM tracks t
 		WHERE t.album != ''
-		GROUP BY t.album COLLATE NOCASE
+		GROUP BY t.album COLLATE NOCASE, COALESCE(NULLIF(TRIM(t.album_artist), ''), '') COLLATE NOCASE
 		HAVING COUNT(t.id) > ?
 		ORDER BY t.album COLLATE NOCASE ASC
 	`, minTracksExclusive)
@@ -831,7 +845,11 @@ func (d *DB) GetAlbumsFiltered(minTracksExclusive int) ([]Album, error) {
 	albums := make([]Album, 0)
 	for rows.Next() {
 		var a Album
-		if err := rows.Scan(&a.ID, &a.Title, &a.Artist, &a.Year, &a.Genre, &a.CoverURL, &a.TrackCount, &a.TotalDuration, &a.Source, &a.AddedSeq); err != nil {
+		if err := rows.Scan(
+			&a.ID, &a.Title, &a.Artist, &a.Year, &a.Genre, &a.CoverURL,
+			&a.TrackCount, &a.TotalDuration, &a.Source, &a.AddedSeq,
+			&a.Format, &a.MaxSampleRate, &a.MaxBitrate, &a.PlayCount,
+		); err != nil {
 			return nil, err
 		}
 		albums = append(albums, a)
@@ -878,9 +896,9 @@ func (d *DB) GetAlbumsByArtist(artistName string) ([]Album, error) {
 func (d *DB) GetAlbumByID(id int64) (*Album, []Track, error) {
 	rDB := d.reader()
 
-	// 1. Obtener el título del álbum correspondiente al ID (desde tracks o de albums histórico)
-	var albumTitle string
-	err := rDB.QueryRow(`SELECT album FROM tracks WHERE id = ?`, id).Scan(&albumTitle)
+	// 1. Obtener el título y album_artist del álbum correspondiente al ID (evitando fusionar discos homónimos)
+	var albumTitle, albumArtist string
+	err := rDB.QueryRow(`SELECT album, TRIM(COALESCE(album_artist, '')) FROM tracks WHERE id = ?`, id).Scan(&albumTitle, &albumArtist)
 	if err != nil || albumTitle == "" {
 		_ = rDB.QueryRow(`SELECT title FROM albums WHERE id = ?`, id).Scan(&albumTitle)
 	}
@@ -890,28 +908,53 @@ func (d *DB) GetAlbumByID(id int64) (*Album, []Track, error) {
 
 	// 2. Obtener metadatos consolidados del álbum
 	var a Album
-	err = rDB.QueryRow(`
-		SELECT 
-			MIN(t.id) as id,
-			t.album as title,
-			CASE 
-				WHEN COUNT(DISTINCT t.artist) > 1 THEN 
-					CASE 
-						WHEN MAX(t.album_artist) != '' AND MAX(t.album_artist) != MAX(t.artist) THEN MAX(t.album_artist)
-						ELSE 'Varios Artistas'
-					END
-				ELSE MAX(t.artist)
-			END as artist,
-			MAX(t.year) as year,
-			MAX(t.genre) as genre,
-			COALESCE(MAX(NULLIF(t.cover_url, '')), '') as cover_url,
-			COUNT(t.id) as track_count,
-			COALESCE(SUM(t.duration), 0) as total_duration,
-			MAX(t.source) as source
-		FROM tracks t
-		WHERE t.album = ? COLLATE NOCASE
-		GROUP BY t.album COLLATE NOCASE
-	`, albumTitle).Scan(&a.ID, &a.Title, &a.Artist, &a.Year, &a.Genre, &a.CoverURL, &a.TrackCount, &a.TotalDuration, &a.Source)
+	if albumArtist != "" {
+		err = rDB.QueryRow(`
+			SELECT 
+				MIN(t.id) as id,
+				t.album as title,
+				CASE 
+					WHEN COUNT(DISTINCT t.artist) > 1 THEN 
+						CASE 
+							WHEN MAX(TRIM(COALESCE(t.album_artist, ''))) != '' THEN MAX(TRIM(t.album_artist))
+							ELSE 'Varios Artistas'
+						END
+					ELSE MAX(t.artist)
+				END as artist,
+				MAX(t.year) as year,
+				MAX(t.genre) as genre,
+				COALESCE(MAX(NULLIF(t.cover_url, '')), '') as cover_url,
+				COUNT(t.id) as track_count,
+				COALESCE(SUM(t.duration), 0) as total_duration,
+				MAX(t.source) as source
+			FROM tracks t
+			WHERE t.album = ? COLLATE NOCASE AND TRIM(COALESCE(t.album_artist, '')) = ? COLLATE NOCASE
+			GROUP BY t.album COLLATE NOCASE, TRIM(COALESCE(t.album_artist, '')) COLLATE NOCASE
+		`, albumTitle, albumArtist).Scan(&a.ID, &a.Title, &a.Artist, &a.Year, &a.Genre, &a.CoverURL, &a.TrackCount, &a.TotalDuration, &a.Source)
+	} else {
+		err = rDB.QueryRow(`
+			SELECT 
+				MIN(t.id) as id,
+				t.album as title,
+				CASE 
+					WHEN COUNT(DISTINCT t.artist) > 1 THEN 
+						CASE 
+							WHEN MAX(t.album_artist) != '' AND MAX(t.album_artist) != MAX(t.artist) THEN MAX(t.album_artist)
+							ELSE 'Varios Artistas'
+						END
+					ELSE MAX(t.artist)
+				END as artist,
+				MAX(t.year) as year,
+				MAX(t.genre) as genre,
+				COALESCE(MAX(NULLIF(t.cover_url, '')), '') as cover_url,
+				COUNT(t.id) as track_count,
+				COALESCE(SUM(t.duration), 0) as total_duration,
+				MAX(t.source) as source
+			FROM tracks t
+			WHERE t.album = ? COLLATE NOCASE AND TRIM(COALESCE(t.album_artist, '')) = ''
+			GROUP BY t.album COLLATE NOCASE
+		`, albumTitle).Scan(&a.ID, &a.Title, &a.Artist, &a.Year, &a.Genre, &a.CoverURL, &a.TrackCount, &a.TotalDuration, &a.Source)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -925,14 +968,26 @@ func (d *DB) GetAlbumByID(id int64) (*Album, []Track, error) {
 	}
 
 	// 3. Obtener TODAS las pistas de este álbum, ordenadas por track_number y nombre de archivo
-	rows, err := rDB.Query(`
-		SELECT id, path, filename, title, artist, album, album_artist, genre,
-		       year, duration, track_number, bitrate, sample_rate, format,
-		       source, cover_url, favorite, play_count, bpm, created_at
-		FROM tracks
-		WHERE album = ? COLLATE NOCASE
-		ORDER BY track_number ASC, filename ASC
-	`, albumTitle)
+	var rows *sql.Rows
+	if albumArtist != "" {
+		rows, err = rDB.Query(`
+			SELECT id, path, filename, title, artist, album, album_artist, genre,
+			       year, duration, track_number, bitrate, sample_rate, format,
+			       source, cover_url, favorite, play_count, bpm, created_at
+			FROM tracks
+			WHERE album = ? COLLATE NOCASE AND TRIM(COALESCE(album_artist, '')) = ? COLLATE NOCASE
+			ORDER BY track_number ASC, filename ASC
+		`, albumTitle, albumArtist)
+	} else {
+		rows, err = rDB.Query(`
+			SELECT id, path, filename, title, artist, album, album_artist, genre,
+			       year, duration, track_number, bitrate, sample_rate, format,
+			       source, cover_url, favorite, play_count, bpm, created_at
+			FROM tracks
+			WHERE album = ? COLLATE NOCASE AND TRIM(COALESCE(album_artist, '')) = ''
+			ORDER BY track_number ASC, filename ASC
+		`, albumTitle)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1033,10 +1088,11 @@ func escapeLikePattern(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-// GetTracksByPathPrefix busca todas las pistas dentro de una carpeta o sus subcarpetas.
+// GetTracksByPathPrefix busca todas las pistas dentro de una carpeta o sus subcarpetas usando rango B-tree indexado.
 func (d *DB) GetTracksByPathPrefix(folderPath string) ([]Track, error) {
-	clean := strings.TrimRight(folderPath, "/")
-	pattern := escapeLikePattern(clean) + "/%"
+	clean := strings.TrimRight(filepath.ToSlash(filepath.Clean(folderPath)), "/")
+	prefix := clean + "/"
+	upper := clean + "0"
 
 	rows, err := d.reader().Query(`
 		SELECT id, path, filename, title, artist, album, album_artist, genre,
@@ -1045,9 +1101,9 @@ func (d *DB) GetTracksByPathPrefix(folderPath string) ([]Track, error) {
 		       COALESCE(NULLIF(cover_url, ''), (SELECT a.cover_url FROM albums a WHERE a.title = tracks.album COLLATE NOCASE AND a.cover_url != '' LIMIT 1), '') as cover_url,
 		       favorite, play_count, bpm, created_at
 		FROM tracks
-		WHERE path = ? OR path LIKE ? ESCAPE '\'
+		WHERE path = ? OR (path >= ? AND path < ?)
 		ORDER BY path ASC, track_number ASC
-	`, clean, pattern)
+	`, clean, prefix, upper)
 	if err != nil {
 		return nil, err
 	}
@@ -1304,6 +1360,20 @@ func (d *DB) Search(query string) ([]Track, []Album, []Artist, error) {
 		var ar Artist
 		if err := arRows.Scan(&ar.ID, &ar.Name, &ar.Bio, &ar.ImageURL, &ar.Genre); err == nil {
 			artists = append(artists, ar)
+		}
+	}
+
+	// Respaldo difuso tolerante a tildes y erratas cuando la búsqueda exacta/FTS5 no devuelve coincidencias
+	if len(tracks) == 0 && len(albums) == 0 && len(artists) == 0 && !strings.ContainsAny(query, "%_") {
+		fTracks, fAlbums, fArtists := d.FuzzyFallbackSearch(query)
+		if len(fTracks) > 0 {
+			tracks = fTracks
+		}
+		if len(fAlbums) > 0 {
+			albums = fAlbums
+		}
+		if len(fArtists) > 0 {
+			artists = fArtists
 		}
 	}
 
@@ -2943,19 +3013,33 @@ func (d *DB) ReorderPlaylistTrack(playlistID int64, fromPos, toPos int) error {
 	}
 
 	if fromPos < toPos {
-		// Mover hacia adelante: desplazar las intermedias hacia atrás (-1)
+		// Mover hacia adelante: desplazar las intermedias hacia atrás (-1) en dos fases para no violar UNIQUE
 		_, err = tx.Exec(`
 			UPDATE playlist_tracks 
-			SET position = position - 1 
+			SET position = -(position + 100000)
 			WHERE playlist_id = ? AND position > ? AND position <= ?
 		`, playlistID, fromPos, toPos)
+		if err == nil {
+			_, err = tx.Exec(`
+				UPDATE playlist_tracks 
+				SET position = (-position - 100000) - 1
+				WHERE playlist_id = ? AND position <= -100000
+			`, playlistID)
+		}
 	} else {
-		// Mover hacia atrás: desplazar las intermedias hacia adelante (+1)
+		// Mover hacia atrás: desplazar las intermedias hacia adelante (+1) en dos fases para no violar UNIQUE
 		_, err = tx.Exec(`
 			UPDATE playlist_tracks 
-			SET position = position + 1 
+			SET position = -(position + 100000)
 			WHERE playlist_id = ? AND position >= ? AND position < ?
 		`, playlistID, toPos, fromPos)
+		if err == nil {
+			_, err = tx.Exec(`
+				UPDATE playlist_tracks 
+				SET position = (-position - 100000) + 1
+				WHERE playlist_id = ? AND position <= -100000
+			`, playlistID)
+		}
 	}
 	if err != nil {
 		return err
@@ -2977,18 +3061,22 @@ func (d *DB) ExportPlaylistM3U(id int64) (string, string, error) {
 		return "", "", err
 	}
 
+	cleanLine := func(s string) string {
+		return strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(s))
+	}
+
 	var sb strings.Builder
 	sb.WriteString("#EXTM3U\n")
-	sb.WriteString(fmt.Sprintf("#PLAYLIST:%s\n", detail.Name))
+	sb.WriteString(fmt.Sprintf("#PLAYLIST:%s\n", cleanLine(detail.Name)))
 	if detail.Description != "" {
-		sb.WriteString(fmt.Sprintf("#COMMENT:%s\n", detail.Description))
+		sb.WriteString(fmt.Sprintf("#COMMENT:%s\n", cleanLine(detail.Description)))
 	}
 
 	for _, t := range detail.Tracks {
 		dur := int(t.Duration)
-		label := fmt.Sprintf("%s - %s", t.Artist, t.Title)
+		label := fmt.Sprintf("%s - %s", cleanLine(t.Artist), cleanLine(t.Title))
 		sb.WriteString(fmt.Sprintf("#EXTINF:%d,%s\n", dur, label))
-		sb.WriteString(fmt.Sprintf("%s\n", t.Path))
+		sb.WriteString(fmt.Sprintf("%s\n", cleanLine(t.Path)))
 	}
 
 	safeName := strings.Map(func(r rune) rune {
@@ -3040,22 +3128,24 @@ func (d *DB) ImportPlaylistM3U(name string, m3uContent string) (*Playlist, int, 
 		return nil, 0, err
 	}
 
-	// Buscar las pistas en la base de datos por coincidencia exacta o por nombre de archivo
+	// Buscar las pistas en la base de datos por ruta exacta o índice de nombre de archivo (acotado a 5000 entradas)
+	if len(paths) > 5000 {
+		paths = paths[:5000]
+	}
 	matchedIDs := make([]int64, 0, len(paths))
 	for _, p := range paths {
 		var trackID int64
-		// 1. Intento por coincidencia de ruta exacta
+		// 1. Intento por coincidencia de ruta exacta (índice UNIQUE path)
 		err := d.reader().QueryRow(`SELECT id FROM tracks WHERE path = ? LIMIT 1`, p).Scan(&trackID)
 		if err == nil && trackID > 0 {
 			matchedIDs = append(matchedIDs, trackID)
 			continue
 		}
 
-		// 2. Intento por sufijo de ruta o nombre de archivo base escapando comodines LIKE (%, _, \)
+		// 2. Intento indexado por nombre de archivo base (idx_tracks_filename)
 		filename := filepath.Base(p)
 		if filename != "" && filename != "." && filename != "/" {
-			suffixPattern := "%/" + escapeLikePattern(filename)
-			err = d.reader().QueryRow(`SELECT id FROM tracks WHERE filename = ? OR path LIKE ? ESCAPE '\' LIMIT 1`, filename, suffixPattern).Scan(&trackID)
+			err = d.reader().QueryRow(`SELECT id FROM tracks WHERE filename = ? LIMIT 1`, filename).Scan(&trackID)
 			if err == nil && trackID > 0 {
 				matchedIDs = append(matchedIDs, trackID)
 			}

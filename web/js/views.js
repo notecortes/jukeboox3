@@ -5,7 +5,7 @@
 
 import * as api from './api.js';
 import { state, subscribe, notifyListeners, updatePlayerState } from './state.js';
-import { escapeHtml, sanitizeCoverURL, sanitizeThumbnailURL, sanitizeHTTPSRedirectURL } from './sanitize.js';
+import { escapeHtml, sanitizeCoverURL, sanitizeThumbnailURL, sanitizeMediumCoverURL, sanitizeHTTPSRedirectURL, safeGetStorage, safeSetStorage } from './sanitize.js';
 import { formatTime, renderSleepTimerUI, showToast, parseDSPBands, formatEQPresetString, renderEQSliders, syncSettingsAudioControls } from './player.js';
 import { openNowPlaying } from './gestures.js';
 
@@ -21,10 +21,25 @@ function debounce(fn, wait = 150) {
 // Estado reactivo de selección múltiple y vistas de biblioteca
 let isSelectingAlbums = false;
 let selectedAlbumIds = new Set();
-let albumViewMode = localStorage.getItem('aurabox_album_view') || 'grid-4'; // 'grid-4' | 'grid-3' | 'list'
-let albumSortBy = localStorage.getItem('aurabox_album_sort') || 'title'; // 'title' | 'year' | 'recent' | 'tracks'
-let includeAllAlbums = localStorage.getItem('aurabox_include_all_albums') === 'true';
-let genreColumnsMode = localStorage.getItem('aurabox_genre_columns') || '2'; // '1' | '2' | '3' | '4'
+let albumViewMode = safeGetStorage('aurabox_album_view', 'grid-4') || 'grid-4'; // 'grid-4' | 'grid-3' | 'list'
+let albumSortBy = safeGetStorage('aurabox_album_sort', 'title') || 'title'; // 'title' | 'year' | 'recent' | 'tracks' | 'plays'
+let includeAllAlbums = safeGetStorage('aurabox_include_all_albums') === 'true';
+let albumQualityFilter = 'all'; // 'all' | 'flac' | 'hires' | 'mp3' | 'unplayed' | 'top'
+let albumDecadeFilter = 'all';  // 'all' | '2020' | '2010' | '2000' | '1990' | '1980' | '1970' | 'classic'
+let statsSelectedDays = 0;      // 0 = todo el historial, 7, 30
+let genreColumnsMode = safeGetStorage('aurabox_genre_columns', '2') || '2'; // '1' | '2' | '3' | '4'
+
+// triggerFileDownload inicia la descarga de un archivo (M3U8/OPML) sin navegar ni cerrar la conexión SSE activa.
+function triggerFileDownload(url, fallbackFilename = '') {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fallbackFilename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
 let genreFilterQuery = '';
 let cachedGenresData = null;
 let albumFilterQuery = '';
@@ -194,7 +209,8 @@ export function initViews() {
 export async function loadLibraryData(options = {}) {
   const { skipRender = false } = options;
   if (isLoadingLibrary) {
-    pendingLibraryReload = { skipRender: Boolean(pendingLibraryReload?.skipRender && skipRender) };
+    const prevSkip = pendingLibraryReload ? pendingLibraryReload.skipRender : true;
+    pendingLibraryReload = { skipRender: Boolean(prevSkip && skipRender) };
     return;
   }
   isLoadingLibrary = true;
@@ -276,6 +292,9 @@ function renderActiveSubTab(restoreScrollKey = '') {
       break;
     case 'folders':
       renderFolderBrowser(container, '');
+      break;
+    case 'stats':
+      renderStatsView(container);
       break;
   }
 }
@@ -363,22 +382,47 @@ function sortAlbums(albums, mode) {
       return copy.sort((a, b) => (b.added_seq || 0) - (a.added_seq || 0) || (b.id || 0) - (a.id || 0));
     case 'tracks':
       return copy.sort((a, b) => (b.track_count || 0) - (a.track_count || 0) || (a.title || '').localeCompare(b.title || '', 'es'));
+    case 'plays':
+      return copy.sort((a, b) => (b.play_count || 0) - (a.play_count || 0) || (a.title || '').localeCompare(b.title || '', 'es'));
     default:
       return copy.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'es'));
   }
 }
 
-// getVisibleAlbums devuelve los álbumes filtrados y ordenados según las preferencias activas de la vista.
+// getVisibleAlbums devuelve los álbumes filtrados (texto, formato Hi-Res, escuchas y década) y ordenados.
 function getVisibleAlbums() {
   let albums = includeAllAlbums
     ? [...(state.library.albums || [])]
     : (state.library.albums || []).filter(a => Number(a.track_count || 0) > 5);
 
+  if (albumQualityFilter === 'flac') {
+    albums = albums.filter(a => ['FLAC', 'ALAC', 'WAV', 'DSD', 'APE'].includes((a.format || '').toUpperCase()));
+  } else if (albumQualityFilter === 'hires') {
+    albums = albums.filter(a => Number(a.max_sample_rate || 0) > 48000);
+  } else if (albumQualityFilter === 'mp3') {
+    albums = albums.filter(a => (a.format || '').toUpperCase() === 'MP3');
+  } else if (albumQualityFilter === 'unplayed') {
+    albums = albums.filter(a => Number(a.play_count || 0) === 0);
+  } else if (albumQualityFilter === 'top') {
+    albums = albums.filter(a => Number(a.play_count || 0) > 0);
+  }
+
+  if (albumDecadeFilter !== 'all') {
+    albums = albums.filter((a) => {
+      const y = Number(a.year || 0);
+      if (y <= 0) return false;
+      if (albumDecadeFilter === 'classic') return y < 1970;
+      const dec = parseInt(albumDecadeFilter, 10);
+      return y >= dec && y <= dec + 9;
+    });
+  }
+
   if (albumFilterQuery) {
     const q = albumFilterQuery.toLowerCase();
     albums = albums.filter(a => (a.title && a.title.toLowerCase().includes(q)) || (a.artist && a.artist.toLowerCase().includes(q)));
   }
-  return sortAlbums(albums, albumSortBy);
+  const effectiveSort = (albumQualityFilter === 'top' && albumSortBy === 'title') ? 'plays' : albumSortBy;
+  return sortAlbums(albums, effectiveSort);
 }
 
 // renderAlbumsGrid dibuja la cuadrícula o lista compacta con ordenación, filtro, álbum aleatorio y toggle de EPs.
@@ -404,6 +448,7 @@ function renderAlbumsGrid(container, shouldRestoreScroll = false) {
             <option value="year" ${albumSortBy === 'year' ? 'selected' : ''}>Año</option>
             <option value="recent" ${albumSortBy === 'recent' ? 'selected' : ''}>Recientes</option>
             <option value="tracks" ${albumSortBy === 'tracks' ? 'selected' : ''}>Nº temas</option>
+            <option value="plays" ${albumSortBy === 'plays' ? 'selected' : ''}>Más escuchados</option>
           </select>
           <button type="button" id="btnRandomAlbum" class="btn-secondary" style="height:34px; padding:0 10px; font-size:0.82rem; border-radius:var(--radius-full);" title="Reproducir un álbum al azar en 1 toque">
             🎲
@@ -418,6 +463,24 @@ function renderAlbumsGrid(container, shouldRestoreScroll = false) {
             ${isSelectingAlbums ? '✓ Listo' : 'Seleccionar'}
           </button>
         </div>
+      </div>
+      <div class="album-filters-bar" id="albumAdvancedFilters" role="group" aria-label="Filtros avanzados de álbumes">
+        <button type="button" class="filter-pill-btn ${albumQualityFilter === 'all' ? 'active' : ''}" data-qfilter="all">Todos</button>
+        <button type="button" class="filter-pill-btn ${albumQualityFilter === 'flac' ? 'active' : ''}" data-qfilter="flac">FLAC / Lossless</button>
+        <button type="button" class="filter-pill-btn ${albumQualityFilter === 'hires' ? 'active' : ''}" data-qfilter="hires">Hi-Res &gt;48kHz</button>
+        <button type="button" class="filter-pill-btn ${albumQualityFilter === 'mp3' ? 'active' : ''}" data-qfilter="mp3">MP3</button>
+        <button type="button" class="filter-pill-btn ${albumQualityFilter === 'unplayed' ? 'active' : ''}" data-qfilter="unplayed">Sin escuchar</button>
+        <button type="button" class="filter-pill-btn ${albumQualityFilter === 'top' ? 'active' : ''}" data-qfilter="top">Más escuchados</button>
+        <select id="albumDecadeSelect" class="filter-decade-select" aria-label="Filtrar por década">
+          <option value="all" ${albumDecadeFilter === 'all' ? 'selected' : ''}>Todas las décadas</option>
+          <option value="2020" ${albumDecadeFilter === '2020' ? 'selected' : ''}>2020s</option>
+          <option value="2010" ${albumDecadeFilter === '2010' ? 'selected' : ''}>2010s</option>
+          <option value="2000" ${albumDecadeFilter === '2000' ? 'selected' : ''}>2000s</option>
+          <option value="1990" ${albumDecadeFilter === '1990' ? 'selected' : ''}>1990s</option>
+          <option value="1980" ${albumDecadeFilter === '1980' ? 'selected' : ''}>1980s</option>
+          <option value="1970" ${albumDecadeFilter === '1970' ? 'selected' : ''}>1970s</option>
+          <option value="classic" ${albumDecadeFilter === 'classic' ? 'selected' : ''}>&lt; 1970</option>
+        </select>
       </div>
       <div class="${gridClass} ${isSelectingAlbums ? 'selection-mode' : ''}" id="albumsContainer"></div>
     `;
@@ -435,9 +498,26 @@ function renderAlbumsGrid(container, shouldRestoreScroll = false) {
       debouncedFilter(e.target.value);
     });
 
+    document.querySelectorAll('#albumAdvancedFilters .filter-pill-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        albumQualityFilter = btn.dataset.qfilter || 'all';
+        document.querySelectorAll('#albumAdvancedFilters .filter-pill-btn').forEach((b) => {
+          b.classList.toggle('active', b.dataset.qfilter === albumQualityFilter);
+        });
+        preservedAlbumsRenderLimit = 48;
+        renderAlbumsGrid(container);
+      });
+    });
+
+    document.getElementById('albumDecadeSelect')?.addEventListener('change', (e) => {
+      albumDecadeFilter = e.target.value || 'all';
+      preservedAlbumsRenderLimit = 48;
+      renderAlbumsGrid(container);
+    });
+
     document.getElementById('albumSortSelect')?.addEventListener('change', (e) => {
       albumSortBy = e.target.value || 'title';
-      localStorage.setItem('aurabox_album_sort', albumSortBy);
+      safeSetStorage('aurabox_album_sort', albumSortBy);
       preservedAlbumsRenderLimit = 48;
       renderAlbumsGrid(container);
     });
@@ -449,7 +529,7 @@ function renderAlbumsGrid(container, shouldRestoreScroll = false) {
     document.getElementById('btnToggleAllAlbums')?.addEventListener('click', async (e) => {
       e.preventDefault();
       includeAllAlbums = !includeAllAlbums;
-      localStorage.setItem('aurabox_include_all_albums', includeAllAlbums ? 'true' : 'false');
+      safeSetStorage('aurabox_include_all_albums', includeAllAlbums ? 'true' : 'false');
       preservedAlbumsRenderLimit = 48;
       try {
         const fetched = await api.getLibraryAlbums(includeAllAlbums);
@@ -465,7 +545,7 @@ function renderAlbumsGrid(container, shouldRestoreScroll = false) {
       if (albumViewMode === 'grid-4' || albumViewMode === 'grid') albumViewMode = 'grid-3';
       else if (albumViewMode === 'grid-3') albumViewMode = 'list';
       else albumViewMode = 'grid-4';
-      localStorage.setItem('aurabox_album_view', albumViewMode);
+      safeSetStorage('aurabox_album_view', albumViewMode);
       renderAlbumsGrid(container);
     });
 
@@ -701,7 +781,7 @@ function bindMultiSelectBar() {
     const trackIds = [];
     for (const albId of albumIds) {
       try {
-        const detail = await api.getAlbumDetail(albId);
+        const detail = await api.getLibraryAlbumDetail(albId);
         if (detail && detail.tracks) {
           detail.tracks.forEach((t) => trackIds.push(t.id));
         }
@@ -751,7 +831,7 @@ async function openAlbumDetail(albumId, backContext = null) {
       : (backContext?.type === 'genre'
         ? `← Volver a ${backContext.label || backContext.catValue}`
         : '← Volver a Álbumes');
-    const cover = sanitizeCoverURL(album.cover_url);
+    const cover = sanitizeMediumCoverURL(album.cover_url);
     const hasMissingCover = !album.cover_url || cover === '/assets/default-cover.svg';
     const detailTitle = cleanDisplayAlbumTitle(album.title);
     const detailYear = resolveItemYear(album, album.title);
@@ -769,6 +849,9 @@ async function openAlbumDetail(albumId, backContext = null) {
               <button id="btnPlayAlbumNow" class="btn-secondary" style="background:var(--accent); border-color:var(--accent); color:#fff;">
                 ▶ Reproducir Álbum (${tracks.length} temas)
               </button>
+              <button type="button" id="btnEditAlbumMetadata" class="btn-secondary" style="font-size:0.8rem;" title="Editar metadatos o subir carátula personalizada">
+                ✏️ Editar
+              </button>
               ${hasMissingCover ? `
                 <button type="button" id="btnFetchOnlineCover" class="btn-secondary" style="font-size:0.8rem;" title="Descargar portada desde Cover Art Archive / MusicBrainz">
                   🌐 Buscar carátula online
@@ -785,6 +868,9 @@ async function openAlbumDetail(albumId, backContext = null) {
     if (mainEl) mainEl.scrollTop = 0;
 
     document.getElementById('btnBackToAlbums')?.addEventListener('click', () => navigateBackFromDetail());
+    document.getElementById('btnEditAlbumMetadata')?.addEventListener('click', () => {
+      openAlbumEditorModal(album, tracks[0]?.genre || '', backContext);
+    });
     document.getElementById('albumDetailArtistLink')?.addEventListener('click', () => {
       if (album.artist) {
         switchToLibrarySubTab('artists');
@@ -2252,7 +2338,11 @@ async function handleDeleteCustomRadio(radio, container) {
     await api.deleteRadio(radio.id);
     cachedRadios = cachedRadios.filter((r) => r.id !== radio.id);
     showToast(`Emisora eliminada: ${radio.name}`);
-    renderRadiosView(container);
+    if (container && container.id !== 'searchResults') {
+      renderRadiosView(container);
+    } else if (container && container.id === 'searchResults') {
+      document.getElementById('searchInput')?.dispatchEvent(new Event('input'));
+    }
     loadRadioStations();
   } catch (err) {
     showToast(`No se pudo eliminar: ${err.message}`);
@@ -2887,7 +2977,7 @@ async function openPlaylistDetail(playlistId) {
     });
 
     document.getElementById('btnExportPlaylistM3U')?.addEventListener('click', () => {
-      window.location.href = api.exportPlaylistURL(playlistId);
+      triggerFileDownload(api.exportPlaylistURL(playlistId), `${pl.name || 'playlist'}.m3u8`);
       showToast(`Descargando archivo M3U8 de "${pl.name}"`);
     });
 
@@ -3328,7 +3418,7 @@ function openPlaylistActionMenu(pl) {
 
   document.getElementById('pmenuExport')?.addEventListener('click', () => {
     closeModal();
-    window.location.href = api.exportPlaylistURL(pl.id);
+    triggerFileDownload(api.exportPlaylistURL(pl.id), `${pl.name || 'playlist'}.m3u8`);
     showToast(`Descargando M3U8 de "${pl.name}"`);
   });
 
@@ -3522,7 +3612,7 @@ async function renderPodcastsView(container, forceRefresh = false) {
     document.getElementById('btnPodcastSearchOnline')?.addEventListener('click', () => openPodcastSearchModal());
     document.getElementById('btnPodcastImportOPML')?.addEventListener('click', () => openPodcastOPMLModal());
     document.getElementById('btnPodcastExportOPML')?.addEventListener('click', () => {
-      window.location.href = api.exportOPMLURL();
+      triggerFileDownload(api.exportOPMLURL(), 'aurabox-podcasts.opml');
       showToast('Descargando archivo OPML con tus suscripciones');
     });
     document.getElementById('btnPodcastRefresh')?.addEventListener('click', async () => {
@@ -4248,9 +4338,12 @@ function openPodcastOPMLModal() {
   const pasteArea = document.getElementById('opmlPasteText');
   const importBtn = document.getElementById('btnStartOPMLImport');
 
-  browseBtn.addEventListener('click', () => fileInput.click());
+  browseBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    fileInput.click();
+  });
   dropzone.addEventListener('click', (e) => {
-    if (e.target !== browseBtn) fileInput.click();
+    if (e.target !== browseBtn && e.target !== fileInput) fileInput.click();
   });
 
   dropzone.addEventListener('dragover', (e) => {
@@ -5174,3 +5267,184 @@ function closeContextMenu() {
   }
 }
 
+
+
+// renderStatsBarList dibuja una lista de barras horizontales proporcionales en HTML/CSS puro para el panel de estadísticas.
+function renderStatsBarList(items, emptyText) {
+  if (!Array.isArray(items) || items.length === 0) {
+    return `<div style="color:var(--text-muted); font-size:0.82rem; padding:12px 0;">${escapeHtml(emptyText)}</div>`;
+  }
+  const maxVal = Math.max(1, ...items.map((it) => Number(it.value || 0)));
+  return items.map((it) => {
+    const val = Number(it.value || 0);
+    const pct = Math.max(4, Math.round((val / maxVal) * 100));
+    const sub = it.subtitle ? ` — ${it.subtitle}` : '';
+    return `
+      <div class="stats-bar-row">
+        <div class="stats-bar-meta">
+          <span>${escapeHtml(it.label || 'Desconocido')}${escapeHtml(sub)}</span>
+          <strong>${val}</strong>
+        </div>
+        <div class="stats-bar-track">
+          <div class="stats-bar-fill" style="width:${pct}%"></div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+// renderStatsView consulta /api/stats y presenta «Tu Resumen Musical» con KPIs Hi-Fi y rankings de escucha.
+async function renderStatsView(container) {
+  if (!container) return;
+  container.innerHTML = '<div style="text-align:center; padding:40px; color:var(--text-muted);">Calculando tu resumen musical...</div>';
+
+  try {
+    const stats = await api.getStats(statsSelectedDays);
+    const totalHours = Number(stats?.total_duration_hours || 0).toFixed(1);
+    const hiresRatio = stats?.total_tracks > 0
+      ? Math.round(((Number(stats.flac_tracks || 0)) / Number(stats.total_tracks)) * 100)
+      : 0;
+
+    const topArtists = (stats?.top_artists || []).map((a) => ({ label: a.name, value: a.play_count }));
+    const topAlbums = (stats?.top_albums || []).map((a) => ({ label: a.title, subtitle: a.artist, value: a.play_count }));
+    const topTracks = (stats?.top_tracks || []).map((t) => ({ label: t.title, subtitle: t.artist, value: t.play_count }));
+    const topGenres = (stats?.top_genres || []).map((g) => ({ label: g.name, value: g.play_count > 0 ? g.play_count : g.track_count }));
+    const decades = (stats?.decades || []).map((d) => ({ label: `${d.decade}s`, value: d.play_count > 0 ? d.play_count : d.track_count }));
+
+    container.innerHTML = `
+      <div class="stats-header-bar">
+        <div>
+          <h2 style="font-size:1.2rem; font-weight:800; margin:0;">📊 Tu Resumen Musical</h2>
+          <div style="font-size:0.78rem; color:var(--text-muted);">Métricas locales privadas almacenadas en tu Raspberry Pi</div>
+        </div>
+        <div style="display:flex; gap:6px;" id="statsPeriodSelector" role="group" aria-label="Periodo de estadísticas">
+          <button type="button" class="filter-pill-btn ${statsSelectedDays === 7 ? 'active' : ''}" data-days="7">7 días</button>
+          <button type="button" class="filter-pill-btn ${statsSelectedDays === 30 ? 'active' : ''}" data-days="30">30 días</button>
+          <button type="button" class="filter-pill-btn ${statsSelectedDays === 0 ? 'active' : ''}" data-days="0">Todo</button>
+        </div>
+      </div>
+
+      <div class="stats-kpi-grid">
+        <div class="stats-kpi-card">
+          <span class="stats-kpi-value">${Number(stats?.total_plays || 0).toLocaleString('es-ES')}</span>
+          <span class="stats-kpi-label">Reproducciones</span>
+        </div>
+        <div class="stats-kpi-card">
+          <span class="stats-kpi-value">${totalHours} h</span>
+          <span class="stats-kpi-label">Duración biblioteca</span>
+        </div>
+        <div class="stats-kpi-card">
+          <span class="stats-kpi-value">${Number(stats?.total_tracks || 0).toLocaleString('es-ES')}</span>
+          <span class="stats-kpi-label">Pistas (${Number(stats?.total_albums || 0)} álbumes)</span>
+        </div>
+        <div class="stats-kpi-card">
+          <span class="stats-kpi-value">${hiresRatio}%</span>
+          <span class="stats-kpi-label">Lossless (${Number(stats?.hires_tracks || 0)} Hi-Res)</span>
+        </div>
+        <div class="stats-kpi-card">
+          <span class="stats-kpi-value">${Number(stats?.favorites_count || 0)}</span>
+          <span class="stats-kpi-label">Favoritas ♥</span>
+        </div>
+      </div>
+
+      <div class="stats-sections-grid">
+        <div class="stats-card">
+          <div class="stats-card-title">🎤 Artistas más escuchados</div>
+          ${renderStatsBarList(topArtists, 'Aún no hay suficientes reproducciones registradas')}
+        </div>
+        <div class="stats-card">
+          <div class="stats-card-title">💿 Álbumes más escuchados</div>
+          ${renderStatsBarList(topAlbums, 'Aún no hay álbumes reproducidos en este periodo')}
+        </div>
+        <div class="stats-card">
+          <div class="stats-card-title">🎵 Canciones favoritas del periodo</div>
+          ${renderStatsBarList(topTracks, 'Reproduce música para ver tus temas destacados')}
+        </div>
+        <div class="stats-card">
+          <div class="stats-card-title">🎸 Géneros y Décadas</div>
+          ${renderStatsBarList(topGenres, 'Sin datos de géneros todavía')}
+          ${decades.length > 0 ? `
+            <div style="margin-top:14px; padding-top:10px; border-top:1px solid var(--border-subtle);">
+              <div style="font-size:0.8rem; font-weight:700; color:var(--text-secondary); margin-bottom:8px;">Distribución por décadas</div>
+              ${renderStatsBarList(decades, '')}
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+
+    document.querySelectorAll('#statsPeriodSelector .filter-pill-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        statsSelectedDays = parseInt(btn.dataset.days || '0', 10) || 0;
+        renderStatsView(container);
+      });
+    });
+  } catch (err) {
+    container.innerHTML = `<div style="text-align:center; padding:40px; color:var(--color-danger);">No se pudieron cargar las estadísticas: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+// openAlbumEditorModal abre el editor web de metadatos y carátula personalizada para un álbum sin tocar ficheros NAS.
+function openAlbumEditorModal(album, defaultGenre = '', backContext = null) {
+  const modal = document.getElementById('albumEditorModal');
+  const form = document.getElementById('formAlbumEditor');
+  if (!modal || !form || !album) return;
+
+  const idInput = document.getElementById('editAlbumId');
+  const titleInput = document.getElementById('editAlbumTitle');
+  const artistInput = document.getElementById('editAlbumArtist');
+  const yearInput = document.getElementById('editAlbumYear');
+  const genreInput = document.getElementById('editAlbumGenre');
+  const fileInput = document.getElementById('editAlbumCoverFile');
+  const saveBtn = document.getElementById('btnSaveAlbumEditor');
+
+  idInput.value = album.id || '';
+  titleInput.value = album.title || '';
+  artistInput.value = album.artist || '';
+  yearInput.value = album.year > 0 ? String(album.year) : '';
+  genreInput.value = defaultGenre || '';
+  if (fileInput) fileInput.value = '';
+
+  const closeEditor = () => modal.classList.remove('active');
+  document.getElementById('btnCloseAlbumEditor').onclick = closeEditor;
+  document.getElementById('btnCancelAlbumEditor').onclick = closeEditor;
+  modal.onclick = (e) => {
+    if (e.target === modal) closeEditor();
+  };
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Guardando...';
+    }
+    try {
+      const payload = {
+        album_id: parseInt(idInput.value, 10),
+        title: titleInput.value.trim(),
+        artist: artistInput.value.trim(),
+        genre: genreInput.value.trim(),
+        year: parseInt(yearInput.value || '0', 10) || 0
+      };
+      await api.updateAlbumMetadata(payload);
+
+      if (fileInput && fileInput.files && fileInput.files[0]) {
+        await api.uploadAlbumCover(idInput.value, fileInput.files[0]);
+      }
+
+      closeEditor();
+      showToast('Álbum actualizado correctamente');
+      await loadLibraryData({ skipRender: true });
+      openAlbumDetail(idInput.value, backContext);
+    } catch (err) {
+      showToast(`Error al guardar cambios: ${err.message}`);
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Guardar cambios';
+      }
+    }
+  };
+
+  modal.classList.add('active');
+}

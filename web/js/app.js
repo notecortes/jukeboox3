@@ -75,7 +75,6 @@ function initLifecycleRecovery() {
   };
 
   window.addEventListener('pagehide', handleUnload);
-  window.addEventListener('beforeunload', handleUnload);
   window.addEventListener('pageshow', (e) => {
     if (e.persisted) {
       pageUnloading = false;
@@ -465,8 +464,14 @@ function initKeyboardShortcuts() {
         toggleShortcutsModal(false);
         return;
       }
+      const editorModal = document.getElementById('albumEditorModal');
+      if (editorModal && editorModal.classList.contains('active')) {
+        e.preventDefault();
+        editorModal.classList.remove('active');
+        return;
+      }
       const npModal = document.getElementById('nowPlayingModal');
-      if (npModal && npModal.classList.contains('active')) {
+      if (npModal && npModal.classList.contains('open')) {
         e.preventDefault();
         closeNowPlaying();
         return;
@@ -483,7 +488,10 @@ function initKeyboardShortcuts() {
       return;
     }
 
-    // 3. Ignorar atajos cuando el foco está en un campo de texto o elemento editable
+    // 3. Ignorar atajos cuando el foco está en un campo editable o hay teclas modificadoras activas
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      return;
+    }
     const tag = (e.target?.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
       return;
@@ -493,6 +501,7 @@ function initKeyboardShortcuts() {
     switch (e.key) {
       case ' ':
       case 'Spacebar':
+        if (tag === 'BUTTON' || tag === 'A') return;
         e.preventDefault();
         api.toggle();
         break;
@@ -556,7 +565,7 @@ function initKeyboardShortcuts() {
       case 'F': {
         e.preventDefault();
         const npModal = document.getElementById('nowPlayingModal');
-        if (npModal?.classList.contains('active')) {
+        if (npModal?.classList.contains('open')) {
           closeNowPlaying();
         } else {
           openNowPlaying();
@@ -568,11 +577,11 @@ function initKeyboardShortcuts() {
       case 'L': {
         e.preventDefault();
         const npModal = document.getElementById('nowPlayingModal');
-        if (!npModal?.classList.contains('active')) {
+        if (!npModal?.classList.contains('open')) {
           openNowPlaying();
         }
-        const badgeLyrics = document.getElementById('npBadgeLyrics');
-        if (badgeLyrics) badgeLyrics.click();
+        const btnLyrics = document.getElementById('npBtnLyrics') || document.getElementById('npBadgeLyrics');
+        if (btnLyrics) btnLyrics.click();
         break;
       }
 
@@ -657,7 +666,7 @@ function stopWebAudioStream() {
   streamRetryAttempt = 0;
   clearStreamTimers();
 
-  if (audio && !state.ui.isNowPlayingOpen) {
+  if (audio) {
     audio.pause();
     audio.removeAttribute('src');
     audio.load();

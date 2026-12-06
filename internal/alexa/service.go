@@ -475,7 +475,9 @@ func (s *Service) switchPlaybackTarget(r *http.Request, deviceID, target string)
 		if st.Status == "play" {
 			s.player.Pause()
 		}
-		firstTrack, token, _ := s.sessions.SetQueue(deviceID, queue, idx, offsetMs)
+		// Recortar ventana desde la pista activa para no perder el índice cuando la cola de Pi supera 200 temas
+		window := queue[idx:]
+		firstTrack, token, _ := s.sessions.SetQueue(deviceID, window, 0, offsetMs)
 		resp := newSpeechResponse(fmt.Sprintf("Pasando %s a este altavoz.", firstTrack.Title), "AuraBox en Alexa", true)
 		resp.Response.Directives = []interface{}{
 			s.buildAudioPlayDirective(baseURL, firstTrack, token, "", "REPLACE_ALL", deviceID, offsetMs),

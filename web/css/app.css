@@ -101,15 +101,15 @@
   --color-warning: #d97706;
   --color-danger: #dc2626;
 
-  /* Tipografía */
+  /* Tipografía (Contraste WCAG AA >= 4.5:1 en Modo Claro) */
   --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-secondary: #334155;
+  --text-muted: #475569;
   --text-on-accent: #ffffff;
 
   /* Bordes y Sombras */
-  --border-subtle: #e2e8f0;
-  --border-card: #e2e8f0;
+  --border-subtle: #cbd5e1;
+  --border-card: #cbd5e1;
   --border-focus: rgba(124, 58, 237, 0.5);
   --shadow-card: 0 4px 20px -2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
   --shadow-elevated: 0 12px 32px -4px rgba(15, 23, 42, 0.12);
@@ -232,7 +232,7 @@ html, body {
    5. Cabecera de la Aplicación (AuraBox Studio Header)
    --------------------------------------------------------------------- */
 .app-header {
-  height: 60px;
+  height: calc(60px + var(--safe-top));
   padding: var(--safe-top) 20px 0 20px;
   display: flex;
   align-items: center;
@@ -639,6 +639,67 @@ html, body {
 /* ---------------------------------------------------------------------
    11. Botones Genéricos, Badges y Notificaciones Toast
    --------------------------------------------------------------------- */
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--accent-gradient);
+  border: none;
+  color: var(--text-on-accent);
+  border-radius: var(--radius-md);
+  padding: 9px 16px;
+  min-height: 40px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 14px var(--accent-glow);
+  transition: transform var(--transition-fast), opacity var(--transition-fast);
+}
+
+.btn-primary:hover {
+  opacity: 0.94;
+}
+
+.btn-primary:active {
+  transform: scale(0.96);
+}
+
+.btn-close-modal {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--transition-fast), transform var(--transition-fast);
+}
+
+.btn-close-modal:hover {
+  background: var(--bg-surface-hover);
+}
+
+.btn-close-modal:active {
+  transform: scale(0.92);
+}
+
+/* Indicador de foco accesible para navegación por teclado */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent-light);
+  outline-offset: 2px;
+}
+
 .btn-secondary {
   display: inline-flex;
   align-items: center;
@@ -696,8 +757,8 @@ html, body {
 }
 
 .toast {
-  position: absolute;
-  top: 70px;
+  position: fixed;
+  top: calc(70px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%) translateY(-20px);
   background: var(--bg-surface-elevated);
@@ -711,7 +772,7 @@ html, body {
   pointer-events: none;
   opacity: 0;
   transition: all var(--transition-smooth);
-  z-index: 100;
+  z-index: 10050;
   display: flex;
   align-items: center;
   gap: 8px;

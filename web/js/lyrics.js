@@ -5,7 +5,10 @@
 
 import * as api from './api.js';
 import { state, subscribe } from './state.js';
+import { safeGetStorage, safeSetStorage } from './sanitize.js';
 import { isLiveStreamTrack } from './player.js';
+
+let lastAmbientCleared = false;
 
 // initLyrics inicializa la sincronización de letras LRCLIB con el reproductor.
 export function initLyrics() {
@@ -104,10 +107,7 @@ async function checkAndFetchLyrics() {
   }
 }
 
-let lyricsViewMode = 'karaoke';
-try {
-  lyricsViewMode = localStorage.getItem('aurabox_lyrics_mode') || 'karaoke';
-} catch (e) {}
+let lyricsViewMode = safeGetStorage('aurabox_lyrics_mode', 'karaoke') || 'karaoke';
 
 // getLyricLineInfo obtiene de forma segura el texto y tiempo de una línea de letra.
 function getLyricLineInfo(item) {
@@ -129,9 +129,7 @@ function escapeHTML(str) {
 // setLyricsViewMode alterna entre el modo karaoke de 3 líneas y la lista completa desplazable.
 function setLyricsViewMode(mode) {
   lyricsViewMode = (mode === 'scroll') ? 'scroll' : 'karaoke';
-  try {
-    localStorage.setItem('aurabox_lyrics_mode', lyricsViewMode);
-  } catch (e) {}
+  safeSetStorage('aurabox_lyrics_mode', lyricsViewMode);
 
   const btnKaraoke = document.getElementById('btnLyricsModeKaraoke');
   const btnScroll = document.getElementById('btnLyricsModeScroll');
@@ -339,9 +337,13 @@ function renderLyricsLines() {
 function syncActiveLyricLine(forceAmbientRefresh = false) {
   if (document.visibilityState === 'hidden') return;
   if (!state.lyrics.found || state.lyrics.synced.length === 0) {
-    updateAmbientLyricDisplay(-1, []);
+    if (!lastAmbientCleared) {
+      updateAmbientLyricDisplay(-1, []);
+      lastAmbientCleared = true;
+    }
     return;
   }
+  lastAmbientCleared = false;
   if (!forceAmbientRefresh && state.player.status !== 'play') return;
 
   const container = document.getElementById('npLyricsContainer');

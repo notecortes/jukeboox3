@@ -12,7 +12,7 @@ RUN CGO_ENABLED=1 GOOS=linux go build -tags "sqlite_fts5" -p 2 github.com/mattn/
 
 # Copiar código fuente y compilar binario optimizado (límite -p 2 para proteger la RAM de la RPi)
 COPY . .
-RUN CGO_ENABLED=1 GOOS=linux go build -tags "sqlite_fts5" -p 2 -ldflags="-s -w" -o /app/aurabox main.go
+RUN CGO_ENABLED=1 GOOS=linux go build -tags "sqlite_fts5" -p 2 -ldflags="-s -w" -o /app/aurabox .
 
 # Imagen de producción ultraligera
 FROM alpine:latest

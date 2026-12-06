@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"aurabox/internal/db"
+	"aurabox/internal/mpd"
 )
 
 const maxSmartMixHTTPBytes = 2 << 20
@@ -24,13 +25,11 @@ type SmartMixService struct {
 	httpClient *http.Client
 }
 
-// NewSmartMixService crea una nueva instancia del servicio Smart Mix.
+// NewSmartMixService crea una nueva instancia del servicio Smart Mix con cliente HTTP anti-SSRF.
 func NewSmartMixService(database *db.DB) *SmartMixService {
 	return &SmartMixService{
-		database: database,
-		httpClient: &http.Client{
-			Timeout: 4 * time.Second,
-		},
+		database:   database,
+		httpClient: mpd.NewSafeExternalHTTPClient(4 * time.Second),
 	}
 }
 

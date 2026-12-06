@@ -28,10 +28,12 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    group_add:
-      - "audio"
-    device_cgroup_rules:
-      - "c 116:* rmw"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4081/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     environment:
       - PORT=4080
       - GOMEMLIMIT=200MiB
@@ -55,14 +57,12 @@ services:
       - NAS_HOST=${NAS_HOST:-}
       - NAS_SHARE=${NAS_SHARE:-music}
       - NAS_USER=${NAS_USER:-guest}
-      - NAS_PASS=${NAS_PASS:-}
       - NAS_OPTIONS=${NAS_OPTIONS:-vers=3.0,sec=ntlmssp,ro,iocharset=utf8,rsize=65536}
     volumes:
-      # Puntos de montaje de almacenamiento de música y bus ALSA dinámico (hotplug USB DAC)
-      - /dev/snd:/dev/snd
+      # Puntos de montaje de almacenamiento de música (rslave propaga pendrives USB montados en el host)
       - ./music/local:/music/local:ro
       - nas_music:/music/nas:ro
-      - ./music/usb:/music/usb:ro
+      - ./music/usb:/music/usb:ro,rslave
       # Persistencia de base de datos SQLite, socket MPD y caché de carátulas
       - ./data:/app/data
       - ./config:/app/config:ro
@@ -70,7 +70,6 @@ services:
       - mpd_run:/run/mpd
     depends_on:
       - mpd
-    pid: "service:mpd"
     networks:
       - aurabox-net
 
@@ -116,12 +115,88 @@ services:
       - mpd_run:/run/mpd
       - ./music/local:/music/local:ro
       - nas_music:/music/nas:ro
-      - ./music/usb:/music/usb:ro
-      - ${PULSE_DIR:-/tmp}:/tmp/pulse-dir:ro
+      - ./music/usb:/music/usb:ro,rslave
+      - ${PULSE_DIR:-./data/pulse-empty}:/tmp/pulse-dir:ro
       - ${PULSE_SOCKET:-/dev/null}:/tmp/pulse-socket:ro
       - ${PULSE_COOKIE:-/dev/null}:/root/.config/pulse/cookie:ro
     networks:
       - aurabox-net
+
+  # =====================================================================
+  # Receptores Hi-Fi Inalámbricos Opcionales (0 MB RAM si no se activan)
+  # Activar con: docker compose --profile airplay|spotify|multiroom up -d
+  # =====================================================================
+  airplay:
+    image: mikebrady/shairport-sync:latest
+    container_name: aurabox-airplay
+    profiles: ["airplay"]
+    restart: unless-stopped
+    network_mode: host
+    devices:
+      - /dev/snd:/dev/snd
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+    command:
+      - "--name=${AIRPLAY_NAME:-AuraBox AirPlay}"
+      - "-o"
+      - "alsa"
+      - "--"
+      - "-d"
+      - "${ALSA_OUTPUT_DEVICE:-default}"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  spotify:
+    image: giof71/librespot:latest
+    container_name: aurabox-spotify
+    profiles: ["spotify"]
+    restart: unless-stopped
+    network_mode: host
+    devices:
+      - /dev/snd:/dev/snd
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+    environment:
+      - DEVICE_NAME=${SPOTIFY_NAME:-AuraBox Connect}
+      - BITRATE=320
+      - INITIAL_VOLUME=65
+      - BACKEND=alsa
+      - DEVICE=${ALSA_OUTPUT_DEVICE:-default}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  multiroom:
+    image: ivdata/snapserver:latest
+    container_name: aurabox-snapserver
+    profiles: ["multiroom"]
+    restart: unless-stopped
+    ports:
+      - "4084:1704"  # Stream PCM sincronizado para clientes Snapclient
+      - "4085:1705"  # Control JSON-RPC Snapcast
+      - "4086:1780"  # Interfaz Web Snapweb
+    volumes:
+      - mpd_run:/run/mpd:ro
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+    networks:
+      - aurabox-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
 
 volumes:
   mpd_run:

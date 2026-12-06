@@ -45,11 +45,15 @@ func isForbiddenExternalIP(ip net.IP) bool {
 		ip.IsUnspecified()
 }
 
-// isLocalOrInternalHostname detecta nombres de host locales como localhost o *.internal no aptos para streams externos.
+// isLocalOrInternalHostname detecta nombres de host locales (localhost, *.local, *.internal o nombres Docker sin punto).
 func isLocalOrInternalHostname(host string) bool {
 	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if lower == "" || !strings.Contains(lower, ".") {
+		return true
+	}
 	return lower == "localhost" ||
 		strings.HasSuffix(lower, ".localhost") ||
+		strings.HasSuffix(lower, ".local") ||
 		strings.HasSuffix(lower, ".internal")
 }
 

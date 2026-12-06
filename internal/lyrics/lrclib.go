@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"aurabox/internal/mpd"
 )
 
 const (
@@ -71,13 +73,11 @@ type Service struct {
 	mu         sync.RWMutex
 }
 
-// NewService crea un nuevo servicio de consulta de letras vía LRCLIB y archivos locales .lrc.
+// NewService crea un nuevo servicio de consulta de letras vía LRCLIB con cliente HTTP anti-SSRF.
 func NewService() *Service {
 	return &Service{
-		httpClient: &http.Client{
-			Timeout: 5 * time.Second,
-		},
-		cache: make(map[string]*LyricsResult),
+		httpClient: mpd.NewSafeExternalHTTPClient(5 * time.Second),
+		cache:      make(map[string]*LyricsResult),
 	}
 }
 

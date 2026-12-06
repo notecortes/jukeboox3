@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"aurabox/internal/db"
 	"aurabox/internal/mpd"
@@ -198,70 +199,67 @@ func (s *Service) streamTranscodedMP3(ctx context.Context, w http.ResponseWriter
 		return ctx.Err()
 	}
 
+	tCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	ext := strings.ToLower(filepath.Ext(filePath))
 	var decCmd *exec.Cmd
 	var encCmd *exec.Cmd
 
 	switch ext {
 	case ".flac":
-		decCmd = exec.CommandContext(ctx, "flac", "-d", "-c", "-s", filePath)
-		encCmd = exec.CommandContext(ctx, "lame", "-b", "320", "--silent", "-", "-")
+		decCmd = exec.CommandContext(tCtx, "flac", "-d", "-c", "-s", filePath)
+		encCmd = exec.CommandContext(tCtx, "lame", "-b", "320", "--silent", "-", "-")
 	case ".ogg":
-		decCmd = exec.CommandContext(ctx, "oggdec", "-Q", "-o", "-", filePath)
-		encCmd = exec.CommandContext(ctx, "lame", "-b", "320", "--silent", "-", "-")
+		decCmd = exec.CommandContext(tCtx, "oggdec", "-Q", "-o", "-", filePath)
+		encCmd = exec.CommandContext(tCtx, "lame", "-b", "320", "--silent", "-", "-")
 	case ".opus":
-		decCmd = exec.CommandContext(ctx, "opusdec", "--quiet", "--force-wav", filePath, "-")
-		encCmd = exec.CommandContext(ctx, "lame", "-b", "320", "--silent", "-", "-")
+		decCmd = exec.CommandContext(tCtx, "opusdec", "--quiet", "--force-wav", filePath, "-")
+		encCmd = exec.CommandContext(tCtx, "lame", "-b", "320", "--silent", "-", "-")
 	case ".wav":
-		encCmd = exec.CommandContext(ctx, "lame", "-b", "320", "--silent", filePath, "-")
+		encCmd = exec.CommandContext(tCtx, "lame", "-b", "320", "--silent", filePath, "-")
 	default:
 		// Respaldo genérico vía SoX para otros contenedores PCM/audio soportados
-		decCmd = exec.CommandContext(ctx, "sox", "-q", filePath, "-t", "wav", "-")
-		encCmd = exec.CommandContext(ctx, "lame", "-b", "320", "--silent", "-", "-")
+		decCmd = exec.CommandContext(tCtx, "sox", "-q", filePath, "-t", "wav", "-")
+		encCmd = exec.CommandContext(tCtx, "lame", "-b", "320", "--silent", "-", "-")
 	}
 
 	if decCmd != nil {
-		pipeReader, pipeWriter := io.Pipe()
-		decCmd.Stdout = pipeWriter
-		encCmd.Stdin = pipeReader
+		decOut, err := decCmd.StdoutPipe()
+		if err != nil {
+			return err
+		}
+		encCmd.Stdin = decOut
 
 		encOut, err := encCmd.StdoutPipe()
 		if err != nil {
-			_ = pipeWriter.Close()
-			_ = pipeReader.Close()
 			return err
 		}
 
 		if err := decCmd.Start(); err != nil {
-			_ = pipeWriter.Close()
-			_ = pipeReader.Close()
 			return fmt.Errorf("error iniciando decodificador (%s): %w", ext, err)
 		}
 		if err := encCmd.Start(); err != nil {
-			_ = pipeWriter.Close()
-			_ = pipeReader.Close()
+			cancel()
 			_ = decCmd.Wait()
 			return fmt.Errorf("error iniciando codificador lame: %w", err)
 		}
 
-		decErrCh := make(chan error, 1)
-		go func() {
-			err := decCmd.Wait()
-			_ = pipeWriter.CloseWithError(err)
-			decErrCh <- err
-		}()
-
 		w.WriteHeader(http.StatusOK)
 		_, copyErr := copyWithFlush(w, encOut)
-		_ = encOut.Close()
-		_ = pipeReader.Close()
+		if copyErr != nil {
+			cancel()
+		}
 		encErr := encCmd.Wait()
-		<-decErrCh
+		decErr := decCmd.Wait()
 
 		if copyErr != nil {
 			return copyErr
 		}
-		return encErr
+		if encErr != nil {
+			return encErr
+		}
+		return decErr
 	}
 
 	// Caso directo WAV -> lame sin proceso decodificador previo
@@ -274,7 +272,9 @@ func (s *Service) streamTranscodedMP3(ctx context.Context, w http.ResponseWriter
 	}
 	w.WriteHeader(http.StatusOK)
 	_, copyErr := copyWithFlush(w, encOut)
-	_ = encOut.Close()
+	if copyErr != nil {
+		cancel()
+	}
 	encErr := encCmd.Wait()
 	if copyErr != nil {
 		return copyErr
@@ -337,19 +337,27 @@ func (s *Service) HandleRadio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ct := resp.Header.Get("Content-Type")
-	if strings.TrimSpace(ct) == "" {
-		ct = "audio/mpeg"
-	}
+	ct := sanitizeAudioStreamContentType(resp.Header.Get("Content-Type"))
 	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 	w.WriteHeader(http.StatusOK)
 
 	_, _ = copyWithFlush(w, resp.Body)
 }
 
-// copyWithFlush transmite fragmentos binarios de audio haciendo Flush periódico hacia el Echo Dot.
+// sanitizeAudioStreamContentType restringe Content-Type reflejado a tipos MIME de audio seguros (anti-XSS).
+func sanitizeAudioStreamContentType(raw string) string {
+	base := strings.ToLower(strings.TrimSpace(strings.Split(raw, ";")[0]))
+	if strings.HasPrefix(base, "audio/") || base == "application/ogg" || base == "application/octet-stream" {
+		return base
+	}
+	return "audio/mpeg"
+}
+
+// copyWithFlush transmite fragmentos binarios de audio con plazo de escritura acotado y Flush hacia el Echo Dot.
 func copyWithFlush(w http.ResponseWriter, src io.Reader) (int64, error) {
+	rc := http.NewResponseController(w)
 	flusher, canFlush := w.(http.Flusher)
 	if canFlush {
 		flusher.Flush()
@@ -359,6 +367,7 @@ func copyWithFlush(w http.ResponseWriter, src io.Reader) (int64, error) {
 	for {
 		n, readErr := src.Read(buf)
 		if n > 0 {
+			_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
 			written, writeErr := w.Write(buf[:n])
 			total += int64(written)
 			if writeErr != nil {

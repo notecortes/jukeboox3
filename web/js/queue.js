@@ -12,10 +12,11 @@ import { openNowPlaying } from './gestures.js';
 // Variable para evitar renderizados continuos de cola
 let queueRenderFramePending = false;
 
-// scheduleQueueRender agrupa la renderización de la lista de cola en el siguiente cuadro de animación para no bloquear el hilo principal.
+// scheduleQueueRender agrupa la renderización de la lista de cola en el siguiente cuadro de animación solo cuando la pestaña Cola es visible.
 function scheduleQueueRender() {
   if (queueRenderFramePending) return;
   if (document.visibilityState === 'hidden') return;
+  if (state.ui.activeTab !== 'queue') return;
   queueRenderFramePending = true;
   requestAnimationFrame(() => {
     queueRenderFramePending = false;
@@ -248,13 +249,69 @@ export function renderQueueList() {
   });
 }
 
-// attachQueueTouchGestures implementa deslizamiento lateral para borrar y reordenamiento táctil.
+// attachQueueTouchGestures implementa deslizamiento lateral para borrar y reordenamiento táctil/ratón Drag & Drop.
 function attachQueueTouchGestures(el, index) {
   let startX = 0;
   let startY = 0;
   let isSwiping = false;
 
+  // 1. Reordenamiento real mediante Pointer Events en el asa .queue-drag-handle
+  const handle = el.querySelector('.queue-drag-handle');
+  if (handle) {
+    handle.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const container = document.getElementById('queueList');
+      if (!container) return;
+
+      let targetIndex = index;
+      el.classList.add('dragging');
+      try {
+        handle.setPointerCapture(e.pointerId);
+      } catch (_) {}
+
+      const clearOver = () => {
+        container.querySelectorAll('.queue-item.drag-over').forEach((n) => n.classList.remove('drag-over'));
+      };
+
+      const onMove = (ev) => {
+        const items = Array.from(container.querySelectorAll('.queue-item'));
+        clearOver();
+        for (const candidate of items) {
+          const rect = candidate.getBoundingClientRect();
+          if (ev.clientY >= rect.top && ev.clientY <= rect.bottom) {
+            const idx = parseInt(candidate.dataset.index, 10);
+            if (!isNaN(idx)) {
+              targetIndex = idx;
+              if (idx !== index) candidate.classList.add('drag-over');
+            }
+            break;
+          }
+        }
+      };
+
+      const onUp = () => {
+        el.classList.remove('dragging');
+        clearOver();
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', onUp);
+        handle.removeEventListener('pointercancel', onUp);
+        if (targetIndex !== index && targetIndex >= 0) {
+          api.moveInQueue(index, targetIndex)
+            .then(() => showToast('Orden de cola actualizado'))
+            .catch(() => showToast('No se pudo reordenar la cola'));
+        }
+      };
+
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', onUp);
+      handle.addEventListener('pointercancel', onUp);
+    });
+  }
+
+  // 2. Deslizamiento lateral (swipe-to-delete)
   el.addEventListener('touchstart', (e) => {
+    if (e.target.closest('.queue-drag-handle')) return;
     startX = e.touches[0].clientX;
     startY = e.touches[0].clientY;
     isSwiping = false;

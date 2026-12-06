@@ -12,6 +12,7 @@ import (
 	_ "image/png"
 	"io"
 	"log"
+	"math"
 	"math/rand"
 	"net"
 	"net/http"
@@ -414,7 +415,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/player/outputs/diagnostics", requireMethod(s.handleAudioDiagnostics, http.MethodGet))
 	mux.HandleFunc("/api/player/config", requireMethod(s.handleAudioConfig, http.MethodPost))
 	mux.HandleFunc("/api/player/sleeptimer", requireMethod(s.handleSleepTimer, http.MethodPost))
-	mux.HandleFunc("/api/player/cover/auto-fetch", requireMethod(s.handlePlayerCoverAutoFetch, http.MethodPost, http.MethodGet))
+	mux.HandleFunc("/api/player/cover/auto-fetch", requireMethod(s.handlePlayerCoverAutoFetch, http.MethodPost))
 	mux.HandleFunc("/api/player/autoplay", requireMethod(s.handlePlayerAutoplay, http.MethodPost))
 
 	// 5. API de Cola (Jukebox Queue)
@@ -432,6 +433,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/library/albums", requireMethod(s.handleLibraryAlbums, http.MethodGet))
 	mux.HandleFunc("/api/library/album", requireMethod(s.handleLibraryAlbumDetail, http.MethodGet))
 	mux.HandleFunc("/api/library/album/cover/fetch", requireMethod(s.handleLibraryAlbumCoverFetch, http.MethodPost))
+	mux.HandleFunc("/api/library/album/metadata", requireMethod(s.handleUpdateAlbumMetadata, http.MethodPost))
+	mux.HandleFunc("/api/library/album/cover", requireMethod(s.handleUploadAlbumCover, http.MethodPost))
+	mux.HandleFunc("/api/stats", requireMethod(s.handleStats, http.MethodGet))
 	mux.HandleFunc("/api/library/artists", requireMethod(s.handleLibraryArtists, http.MethodGet))
 	mux.HandleFunc("/api/library/artist", requireMethod(s.handleLibraryArtistDetail, http.MethodGet))
 	mux.HandleFunc("/api/library/artist/tracks", requireMethod(s.handleLibraryArtistTracks, http.MethodGet))
@@ -516,7 +520,7 @@ func isSameOrigin(origin, reqHost string) bool {
 	return u.Host != "" && strings.EqualFold(u.Host, reqHost)
 }
 
-// corsMiddleware restringe CORS estrictamente al mismo origen en red local sin exponer comodines globales.
+// corsMiddleware restringe CORS estrictamente al mismo origen y bloquea mutaciones CSRF cross-site.
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
@@ -534,6 +538,13 @@ func corsMiddleware(next http.Handler) http.Handler {
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete || r.Method == http.MethodPatch {
+			secFetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+			if (origin != "" && !sameOrigin) || secFetchSite == "cross-site" {
+				http.Error(w, "petición mutadora de origen cruzado bloqueada (CSRF)", http.StatusForbidden)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -640,7 +651,8 @@ func compressionAndSecurityMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: http: data:; connect-src 'self'; media-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'")
+		w.Header().Set("Permissions-Policy", "camera=(), geolocation=(), payment=(), usb=()")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' https: http: data:; connect-src 'self'; media-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'")
 
 		// Omitir compresión en SSE, streaming binario, peticiones HEAD, Range o respuestas binarias prefijadas.
 		if r.Method == http.MethodHead ||
@@ -905,8 +917,14 @@ func (s *Server) PrewarmCoverThumbnails(ctx context.Context) {
 	}
 }
 
-// handleCovers sirve carátulas locales originales o miniaturas cacheadas en disco (240x240) protegiendo la RAM de la RPi.
+// handleCovers sirve carátulas locales originales, versiones HD (800x800) o miniaturas cacheadas (240x240) protegiendo la RAM de la RPi.
 func (s *Server) handleCovers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "método no permitido", http.StatusMethodNotAllowed)
+		return
+	}
+
 	relPath := strings.TrimPrefix(r.URL.Path, "/api/covers/")
 	relPath = filepath.Clean(relPath)
 	if relPath == "." || relPath == "/" || strings.Contains(relPath, "..") {
@@ -914,11 +932,11 @@ func (s *Server) handleCovers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Cache-Control", "public, max-age=2592000, immutable")
-
+	sizeParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("size")))
 	isThumb := r.URL.Query().Get("thumb") == "1" ||
-		r.URL.Query().Get("size") == "thumb" ||
+		sizeParam == "thumb" ||
 		strings.HasPrefix(relPath, "thumb/")
+	isMedium := !isThumb && (sizeParam == "800" || sizeParam == "hd" || strings.HasPrefix(relPath, "hd/"))
 
 	rawFilename := filepath.Base(relPath)
 	if rawFilename == "." || rawFilename == "/" {
@@ -927,17 +945,30 @@ func (s *Server) handleCovers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	origPath := filepath.Join(s.coversDir, rawFilename)
-	if !isThumb || strings.HasSuffix(strings.ToLower(rawFilename), ".svg") {
+	if (!isThumb && !isMedium) || strings.HasSuffix(strings.ToLower(rawFilename), ".svg") {
+		if info, err := os.Stat(origPath); err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=2592000, immutable")
 		http.ServeFile(w, r, origPath)
 		return
 	}
 
-	servePath, isThumbFile, exists := s.ensureThumbnail(r.Context(), rawFilename)
+	var servePath string
+	var isJPEG bool
+	var exists bool
+	if isThumb {
+		servePath, isJPEG, exists = s.ensureThumbnail(r.Context(), rawFilename)
+	} else {
+		servePath, isJPEG, exists = s.ensureMediumCover(r.Context(), rawFilename)
+	}
 	if !exists {
 		http.NotFound(w, r)
 		return
 	}
-	if isThumbFile {
+	w.Header().Set("Cache-Control", "public, max-age=2592000, immutable")
+	if isJPEG {
 		w.Header().Set("Content-Type", "image/jpeg")
 	}
 	http.ServeFile(w, r, servePath)
@@ -1059,11 +1090,11 @@ func (s *Server) handlePrev(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// handleSeek cambia la posición actual en segundos.
+// handleSeek cambia la posición actual en segundos validando que el valor sea finito y no negativo.
 func (s *Server) handleSeek(w http.ResponseWriter, r *http.Request) {
 	secStr := r.URL.Query().Get("seconds")
 	sec, err := strconv.ParseFloat(secStr, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 {
 		http.Error(w, "parámetro seconds inválido", http.StatusBadRequest)
 		return
 	}
@@ -1153,10 +1184,17 @@ func (s *Server) handleAudioDiagnostics(w http.ResponseWriter, r *http.Request) 
 	jsonResponse(w, http.StatusOK, s.player.GetAudioDiagnostics())
 }
 
-// handleAudioConfig ajusta ReplayGain y Crossfade en MPD tras validar lista blanca y rango permitido.
+// handleAudioConfig ajusta ReplayGain y Crossfade en MPD preservando los valores actuales cuando un parámetro se omite.
 func (s *Server) handleAudioConfig(w http.ResponseWriter, r *http.Request) {
+	curState := s.player.GetState()
+	replayGain := curState.ReplayGain
+	if replayGain == "" {
+		replayGain = "auto"
+	}
+	cf := curState.Crossfade
+	audioConfigChanged := false
+
 	rawRG := strings.TrimSpace(r.URL.Query().Get("replay_gain"))
-	replayGain := "auto"
 	if rawRG != "" {
 		normRG, ok := mpd.NormalizeReplayGainMode(rawRG)
 		if !ok {
@@ -1164,10 +1202,10 @@ func (s *Server) handleAudioConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		replayGain = normRG
+		audioConfigChanged = true
 	}
 
 	crossfadeStr := strings.TrimSpace(r.URL.Query().Get("crossfade"))
-	cf := 0
 	if crossfadeStr != "" {
 		parsedCF, err := strconv.Atoi(crossfadeStr)
 		if err != nil || parsedCF < 0 || parsedCF > 15 {
@@ -1175,9 +1213,12 @@ func (s *Server) handleAudioConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cf = parsedCF
+		audioConfigChanged = true
 	}
 
-	s.player.SetAudioConfig(replayGain, cf)
+	if audioConfigChanged {
+		s.player.SetAudioConfig(replayGain, cf)
+	}
 
 	if rawFade := strings.TrimSpace(r.URL.Query().Get("soft_fade")); rawFade != "" {
 		enabled := (strings.EqualFold(rawFade, "true") || rawFade == "1")
@@ -2706,18 +2747,27 @@ func (s *Server) handleSecurityStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// withAlexaSecurityHeaders añade cabeceras mínimas de endurecimiento HTTP a cada ruta expuesta en el puerto 4083.
+func withAlexaSecurityHeaders(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "sandbox")
+		next(w, r)
+	}
+}
+
 // buildAlexaMux construye el enrutador HTTP aislado del puerto 4083 exponiendo únicamente los endpoints necesarios para Amazon Alexa.
 func buildAlexaMux(alexaSvc *alexa.Service, healthHandler http.HandlerFunc) *http.ServeMux {
 	alexaMux := http.NewServeMux()
 	if healthHandler != nil {
-		alexaMux.HandleFunc("/health", requireMethod(healthHandler, http.MethodGet, http.MethodHead))
+		alexaMux.HandleFunc("/health", withAlexaSecurityHeaders(requireMethod(healthHandler, http.MethodGet, http.MethodHead)))
 	}
 	if alexaSvc != nil {
-		alexaMux.HandleFunc("/api/alexa", requireMethod(alexaSvc.HandleWebhook, http.MethodPost))
-		alexaMux.HandleFunc("/api/alexa/media", requireMethod(alexaSvc.HandleMedia, http.MethodGet, http.MethodHead))
-		alexaMux.HandleFunc("/api/alexa/radio", requireMethod(alexaSvc.HandleRadio, http.MethodGet, http.MethodHead))
+		alexaMux.HandleFunc("/api/alexa", withAlexaSecurityHeaders(requireMethod(alexaSvc.HandleWebhook, http.MethodPost)))
+		alexaMux.HandleFunc("/api/alexa/media", withAlexaSecurityHeaders(requireMethod(alexaSvc.HandleMedia, http.MethodGet, http.MethodHead)))
+		alexaMux.HandleFunc("/api/alexa/radio", withAlexaSecurityHeaders(requireMethod(alexaSvc.HandleRadio, http.MethodGet, http.MethodHead)))
 	}
-	alexaMux.HandleFunc("/", http.NotFound)
+	alexaMux.HandleFunc("/", withAlexaSecurityHeaders(http.NotFound))
 	return alexaMux
 }
 

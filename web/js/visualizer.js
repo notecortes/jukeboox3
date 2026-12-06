@@ -297,11 +297,13 @@ export function syncVisualizerState() {
 export function initVisualizer() {
   cachedBars = Array.from(document.querySelectorAll('#npSpectrumVisualizer .spec-bar'));
 
-  // Desbloqueo pasivo en primera interacción táctil o de teclado
+  // Desbloqueo pasivo en primera interacción táctil o de teclado (misma opción capture:true al eliminar)
   const unlockEvents = ['pointerdown', 'touchstart', 'click', 'keydown'];
   const handleUserGesture = () => {
-    ensureAudioContextRunning();
-    unlockEvents.forEach((evt) => window.removeEventListener(evt, handleUserGesture));
+    if (isAudible) {
+      ensureAudioContextRunning();
+    }
+    unlockEvents.forEach((evt) => window.removeEventListener(evt, handleUserGesture, { capture: true }));
   };
   unlockEvents.forEach((evt) => window.addEventListener(evt, handleUserGesture, { capture: true, passive: true }));
 

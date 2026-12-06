@@ -39,6 +39,10 @@ type Album struct {
 	TotalDuration float64 `json:"total_duration"`
 	Source        string  `json:"source"`
 	AddedSeq      int64   `json:"added_seq,omitempty"`
+	Format        string  `json:"format,omitempty"`
+	MaxSampleRate int     `json:"max_sample_rate,omitempty"`
+	MaxBitrate    int     `json:"max_bitrate,omitempty"`
+	PlayCount     int     `json:"play_count,omitempty"`
 }
 
 // ThemeOption representa un género o década disponible para generar mixes temáticos offline.

@@ -42,6 +42,10 @@ func ReadAudioTags(filePath string) *RawMetadata {
 		return readFLACTags(f, fileSize)
 	} else if strings.HasSuffix(ext, ".mp3") {
 		return readID3v2Tags(f, fileSize)
+	} else if strings.HasSuffix(ext, ".m4a") || strings.HasSuffix(ext, ".alac") || strings.HasSuffix(ext, ".mp4") {
+		return readMP4Tags(f, fileSize)
+	} else if strings.HasSuffix(ext, ".ogg") || strings.HasSuffix(ext, ".opus") {
+		return readOggOrOpusTags(f, fileSize)
 	} else if strings.HasSuffix(ext, ".wav") {
 		dur, br, sr := readWAVProperties(f, fileSize)
 		return &RawMetadata{
@@ -346,10 +350,10 @@ func readID3v2Tags(r io.ReadSeeker, fileSize int64) *RawMetadata {
 							extSkip = extSize
 						}
 					} else {
-						extSize := int(binary.BigEndian.Uint32(extHdr))
-						if extSize >= 0 && extSize+4 <= tagSize {
-							_, _ = r.Seek(int64(extSize), io.SeekCurrent)
-							extSkip = extSize + 4
+						extSizeU := binary.BigEndian.Uint32(extHdr)
+						if int64(extSizeU)+4 <= int64(tagSize) {
+							_, _ = r.Seek(int64(extSizeU), io.SeekCurrent)
+							extSkip = int(extSizeU) + 4
 						}
 					}
 				}
@@ -371,7 +375,7 @@ func readID3v2Tags(r io.ReadSeeker, fileSize int64) *RawMetadata {
 						}
 						frameID, frameSize := parseID3FrameHeader(tagData[offset:offset+hdrLen], version)
 						offset += hdrLen
-						if !isValidFrameID(frameID) || frameSize <= 0 || offset+frameSize > len(tagData) {
+						if !isValidFrameID(frameID) || frameSize <= 0 || frameSize > len(tagData)-offset {
 							break
 						}
 						frameBody := tagData[offset : offset+frameSize]
@@ -604,8 +608,14 @@ func decodeTextFrame(data []byte) string {
 	payload := data[1:]
 
 	switch encoding {
-	case 0: // ISO-8859-1
-		return cleanString(string(payload))
+	case 0: // ISO-8859-1 -> convertir cada byte 0x00..0xFF a su codepoint Unicode correcto (acentos/ñ)
+		runes := make([]rune, 0, len(payload))
+		for _, b := range payload {
+			if b != 0 {
+				runes = append(runes, rune(b))
+			}
+		}
+		return cleanString(string(runes))
 	case 1: // UTF-16 con BOM
 		if len(payload) >= 2 {
 			bigEndian := (payload[0] == 0xFE && payload[1] == 0xFF)
@@ -744,27 +754,28 @@ func parseFLACPicturePayload(block []byte, maxBytes int) (byte, []byte, string) 
 	}
 	picType := byte(binary.BigEndian.Uint32(block[0:4]))
 	pos := 4
-	mimeLen := int(binary.BigEndian.Uint32(block[pos : pos+4]))
+	mimeLenU := binary.BigEndian.Uint32(block[pos : pos+4])
 	pos += 4
-	if mimeLen < 0 || pos+mimeLen+4 > len(block) {
+	if int64(mimeLenU) > int64(len(block)-pos-4) {
 		return 0, nil, ""
 	}
-	pos += mimeLen
-	descLen := int(binary.BigEndian.Uint32(block[pos : pos+4]))
+	pos += int(mimeLenU)
+	descLenU := binary.BigEndian.Uint32(block[pos : pos+4])
 	pos += 4
-	if descLen < 0 || pos+descLen+20 > len(block) {
+	if int64(descLenU) > int64(len(block)-pos-20) {
 		return 0, nil, ""
 	}
-	pos += descLen
+	pos += int(descLenU)
 	pos += 16 // width, height, color depth, indexed colors
 	if pos+4 > len(block) {
 		return 0, nil, ""
 	}
-	dataLen := int(binary.BigEndian.Uint32(block[pos : pos+4]))
+	dataLenU := binary.BigEndian.Uint32(block[pos : pos+4])
 	pos += 4
-	if dataLen <= 0 || dataLen > maxBytes || pos+dataLen > len(block) {
+	if dataLenU == 0 || int64(dataLenU) > int64(maxBytes) || int64(dataLenU) > int64(len(block)-pos) {
 		return 0, nil, ""
 	}
+	dataLen := int(dataLenU)
 	imgBytes := block[pos : pos+dataLen]
 	ext, valid := detectEmbeddedImageExt(imgBytes)
 	if !valid {

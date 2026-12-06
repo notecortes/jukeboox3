@@ -5,22 +5,21 @@
 
 import * as api from './api.js';
 import { state, subscribe, notifyListeners } from './state.js';
-import { sanitizeCoverURL, sanitizeThumbnailURL } from './sanitize.js';
+import { sanitizeCoverURL, sanitizeThumbnailURL, sanitizeMediumCoverURL, safeGetStorage, safeSetStorage } from './sanitize.js';
 import { openNowPlaying, closeNowPlaying } from './gestures.js';
 
 // Estado de interacción con el scrubber para no interrumpir el arrastre táctil
 let isScrubbing = false;
 let lastShownPlayerError = '';
-let wakeLockEnabled = (typeof localStorage !== 'undefined' && localStorage.getItem('aurabox_wake_lock') === 'true');
+let wakeLockEnabled = safeGetStorage('aurabox_wake_lock') === 'true';
 let wakeLockSentinel = null;
 let lastSleepSyncAt = 0;
-let ambientModeEnabled = (typeof localStorage !== 'undefined' ? localStorage.getItem('aurabox_ambient_mode') !== 'false' : true);
+let ambientModeEnabled = safeGetStorage('aurabox_ambient_mode') !== 'false';
 let ambientTimeoutSec = (() => {
-  if (typeof localStorage === 'undefined') return 60;
-  const raw = parseInt(localStorage.getItem('aurabox_ambient_timeout_sec') || '60', 10);
+  const raw = parseInt(safeGetStorage('aurabox_ambient_timeout_sec', '60') || '60', 10);
   return [10, 15, 30, 60, 120].includes(raw) ? raw : 60;
 })();
-let ambientOrientation = (typeof localStorage !== 'undefined' && localStorage.getItem('aurabox_ambient_orientation') === 'landscape')
+let ambientOrientation = safeGetStorage('aurabox_ambient_orientation') === 'landscape'
   ? 'landscape'
   : 'all';
 let ambientInactivityTimer = null;
@@ -36,8 +35,7 @@ let lastProgressScale = '';
 // Velocidades de reproducción para podcasts
 const PODCAST_SPEEDS = [1.0, 1.25, 1.5, 2.0, 0.8];
 let activePodcastSpeed = (() => {
-  if (typeof localStorage === 'undefined') return 1.0;
-  const stored = parseFloat(localStorage.getItem('aurabox_podcast_speed') || '1.0');
+  const stored = parseFloat(safeGetStorage('aurabox_podcast_speed', '1.0') || '1.0');
   return PODCAST_SPEEDS.includes(stored) ? stored : 1.0;
 })();
 let lastPodcastProgressSync = 0;
@@ -48,9 +46,7 @@ export function cyclePodcastPlaybackSpeed() {
   const currentIdx = PODCAST_SPEEDS.indexOf(activePodcastSpeed);
   const nextIdx = (currentIdx + 1) % PODCAST_SPEEDS.length;
   activePodcastSpeed = PODCAST_SPEEDS[nextIdx];
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem('aurabox_podcast_speed', String(activePodcastSpeed));
-  }
+  safeSetStorage('aurabox_podcast_speed', activePodcastSpeed);
   applyPodcastPlaybackSpeed(activePodcastSpeed);
   showToast(`Velocidad de podcast: ${activePodcastSpeed}x`);
 }
@@ -234,11 +230,20 @@ function bindNowPlayingControls() {
   if (btnFav) {
     btnFav.addEventListener('click', () => {
       const track = state.player.current_track;
-      if (track && !isLiveStreamTrack(track) && track.id > 0) {
+      if (!track || track.id <= 0) return;
+      if (isPodcastTrack(track)) {
+        api.toggleEpisodeFavorite(track.id).then((res) => {
+          state.player.current_track.favorite = res.favorite;
+          renderNowPlaying();
+          showToast(res.favorite ? 'Episodio añadido a favoritos' : 'Episodio quitado de favoritos');
+        }).catch(() => {});
+        return;
+      }
+      if (!isLiveStreamTrack(track)) {
         api.toggleFavorite(track.id).then((res) => {
           state.player.current_track.favorite = res.favorite;
           renderNowPlaying();
-        });
+        }).catch(() => {});
       }
     });
   }
@@ -487,6 +492,7 @@ export function enterAmbientModeNow() {
     ambientInactivityTimer = null;
   }
   modal.classList.add('ambient-mode');
+  state.ui.isAmbientMode = true;
   notifyListeners('ambient_mode_entered', true);
 }
 
@@ -496,6 +502,7 @@ function exitAmbientMode(restartTimer = true) {
   if (modal && modal.classList.contains('ambient-mode')) {
     modal.classList.remove('ambient-mode');
   }
+  state.ui.isAmbientMode = false;
   if (ambientInactivityTimer) {
     clearTimeout(ambientInactivityTimer);
     ambientInactivityTimer = null;
@@ -725,6 +732,38 @@ export function formatEQPresetString(bands) {
 }
 
 // renderEQSliders actualiza visualmente los 5 deslizadores del ecualizador y sus lecturas en dB.
+// renderEQCurveVisual actualiza el trazado SVG de respuesta en frecuencia para las 5 bandas del ecualizador.
+function renderEQCurveVisual(bands) {
+  const pathEl = document.getElementById('dspEqCurvePath');
+  const areaEl = document.getElementById('dspEqCurveArea');
+  const dotsEl = document.getElementById('dspEqCurveDots');
+  if (!pathEl || !areaEl) return;
+
+  const xs = [18, 84, 150, 216, 282];
+  const pts = xs.map((x, idx) => {
+    const db = Math.max(-12, Math.min(12, Number(bands[idx] || 0)));
+    const y = Number((41 - (db / 12) * 31).toFixed(1));
+    return { x, y };
+  });
+
+  // Curva cúbica suave (Catmull-Rom simplificada) entre las 5 bandas de frecuencia
+  let d = `M ${pts[0].x} ${pts[0].y}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i];
+    const p1 = pts[i + 1];
+    const midX = ((p0.x + p1.x) / 2).toFixed(1);
+    d += ` C ${midX} ${p0.y}, ${midX} ${p1.y}, ${p1.x} ${p1.y}`;
+  }
+  pathEl.setAttribute('d', d);
+  areaEl.setAttribute('d', `${d} L ${pts[pts.length - 1].x} 82 L ${pts[0].x} 82 Z`);
+
+  if (dotsEl) {
+    dotsEl.innerHTML = pts.map((p) =>
+      `<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="#38bdf8" stroke="#0f172a" stroke-width="1.5"/>`
+    ).join('');
+  }
+}
+
 export function renderEQSliders(bands) {
   const safe = Array.isArray(bands) && bands.length === 5 ? bands : [0, 0, 0, 0, 0];
   document.querySelectorAll('#eqBandsList .eq-band-slider').forEach((slider) => {
@@ -736,6 +775,7 @@ export function renderEQSliders(bands) {
       label.textContent = `${val > 0 ? '+' : ''}${val} dB`;
     }
   });
+  renderEQCurveVisual(safe);
 }
 
 // syncSettingsAudioControls mantiene sincronizados Crossfade, ReplayGain, Fade, Marco Musical y EQ DSP entre dispositivos.
@@ -1047,7 +1087,7 @@ export function renderNowPlaying() {
     btnQuickMix.style.display = (!isLive && track.artist) ? 'flex' : 'none';
   }
 
-  const coverSrc = sanitizeCoverURL(track.cover_url);
+  const coverSrc = sanitizeMediumCoverURL(track.cover_url);
   const npCover = document.getElementById('npCover');
   if (npCover && npCover.getAttribute('src') !== coverSrc) {
     npCover.removeAttribute('data-fallback-applied');
@@ -1268,11 +1308,16 @@ function updateMediaSession() {
   navigator.mediaSession.playbackState = (state.player.status === 'play') ? 'playing' : 'paused';
 }
 
-// formatTime convierte segundos numéricos al formato MM:SS.
+// formatTime convierte segundos numéricos al formato MM:SS o H:MM:SS para pistas/podcasts largos.
 export function formatTime(seconds) {
-  if (!seconds || isNaN(seconds)) return '0:00';
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
+  if (!seconds || isNaN(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const hours = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hours > 0) {
+    return `${hours}:${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}`;
+  }
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 }
 

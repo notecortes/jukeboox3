@@ -6,13 +6,22 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"aurabox/internal/mpd"
 )
+
+// isSafePodcastHTTPURL valida que una URL de episodio o portada de podcast sea HTTP/HTTPS pública segura.
+func isSafePodcastHTTPURL(raw string) bool {
+	_, err := mpd.ValidateHTTPStreamURL(raw)
+	return err == nil
+}
 
 var (
 	reHTMLTags = regexp.MustCompile(`<[^>]*>`)
@@ -33,21 +42,31 @@ func parseDurationSec(raw string) float64 {
 		return 0
 	}
 
-	// Si viene como entero o flotante directo (ej. "2450")
-	if sec, err := strconv.ParseFloat(trimmed, 64); err == nil && sec >= 0 {
+	// Si viene como entero o flotante directo (ej. "2450"), rechazando NaN/Inf
+	if sec, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(sec) && !math.IsInf(sec, 0) && sec >= 0 {
 		return sec
 	}
 
 	parts := strings.Split(trimmed, ":")
 	if len(parts) == 3 {
-		h, _ := strconv.ParseFloat(parts[0], 64)
-		m, _ := strconv.ParseFloat(parts[1], 64)
-		s, _ := strconv.ParseFloat(parts[2], 64)
-		return h*3600 + m*60 + s
+		h, err1 := strconv.ParseFloat(parts[0], 64)
+		m, err2 := strconv.ParseFloat(parts[1], 64)
+		s, err3 := strconv.ParseFloat(parts[2], 64)
+		if err1 == nil && err2 == nil && err3 == nil {
+			total := h*3600 + m*60 + s
+			if !math.IsNaN(total) && !math.IsInf(total, 0) && total >= 0 {
+				return total
+			}
+		}
 	} else if len(parts) == 2 {
-		m, _ := strconv.ParseFloat(parts[0], 64)
-		s, _ := strconv.ParseFloat(parts[1], 64)
-		return m*60 + s
+		m, err1 := strconv.ParseFloat(parts[0], 64)
+		s, err2 := strconv.ParseFloat(parts[1], 64)
+		if err1 == nil && err2 == nil {
+			total := m*60 + s
+			if !math.IsNaN(total) && !math.IsInf(total, 0) && total >= 0 {
+				return total
+			}
+		}
 	}
 
 	return 0
@@ -153,8 +172,8 @@ func ParseFeedXML(data []byte, feedURL string) (*Podcast, []Episode, error) {
 	var episodes []Episode
 	for _, it := range ch.Items {
 		enclosureURL := strings.TrimSpace(it.Enclosure.URL)
-		if enclosureURL == "" {
-			// Si no tiene archivo multimedia adjunto, se descarta
+		if enclosureURL == "" || !isSafePodcastHTTPURL(enclosureURL) {
+			// Si no tiene URL http/https válida y segura, se descarta
 			continue
 		}
 
@@ -166,6 +185,9 @@ func ParseFeedXML(data []byte, feedURL string) (*Podcast, []Episode, error) {
 		epDesc := cleanTextContent(it.ItunesSummary)
 		if epDesc == "" {
 			epDesc = cleanTextContent(it.Description)
+		}
+		if len(epDesc) > 1500 {
+			epDesc = epDesc[:1500]
 		}
 
 		guid := strings.TrimSpace(it.GUID.Value)
@@ -215,7 +237,7 @@ func FetchAndParseFeed(ctx context.Context, client *http.Client, feedURL string)
 		return nil, nil, fmt.Errorf("protocolo o autoridad de feed no permitida")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = mpd.NewSafeExternalHTTPClient(15 * time.Second)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanURL, nil)

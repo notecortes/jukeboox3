@@ -1,6 +1,7 @@
 package alexa
 
 import (
+	"context"
 	"crypto"
 	"crypto/hmac"
 	"crypto/rand"
@@ -138,6 +139,7 @@ func ValidateCertChainURL(rawURL string) (*url.URL, error) {
 	if !strings.HasPrefix(normPath, alexaCertExpectedPrefx) {
 		return nil, fmt.Errorf("ruta inválida en SignatureCertChainUrl: %s", normPath)
 	}
+	parsed.Path = normPath
 	return parsed, nil
 }
 
@@ -179,8 +181,11 @@ func (v *Verifier) ValidateSkillAndTimestamp(env *RequestEnvelope) error {
 	return nil
 }
 
-// VerifyRequest valida las cabeceras de firma RSA, cadena X.509 de Amazon, Skill ID y ventana temporal.
+// VerifyRequest valida primero Skill ID y ventana temporal (anti-DoS) y después firma RSA y cadena X.509 de Amazon.
 func (v *Verifier) VerifyRequest(r *http.Request, rawBody []byte, env *RequestEnvelope) error {
+	if err := v.ValidateSkillAndTimestamp(env); err != nil {
+		return err
+	}
 	if v.verifySignature {
 		certURL := r.Header.Get("SignatureCertChainUrl")
 		sig256 := strings.TrimSpace(r.Header.Get("Signature-256"))
@@ -190,7 +195,7 @@ func (v *Verifier) VerifyRequest(r *http.Request, rawBody []byte, env *RequestEn
 			return fmt.Errorf("cabecera Signature ausente")
 		}
 
-		pubKey, err := v.resolveSigningPublicKey(certURL)
+		pubKey, err := v.resolveSigningPublicKey(r.Context(), certURL)
 		if err != nil {
 			return err
 		}
@@ -206,11 +211,11 @@ func (v *Verifier) VerifyRequest(r *http.Request, rawBody []byte, env *RequestEn
 		}
 	}
 
-	return v.ValidateSkillAndTimestamp(env)
+	return nil
 }
 
-// resolveSigningPublicKey obtiene de caché o descarga y valida la cadena X.509 de Amazon Alexa.
-func (v *Verifier) resolveSigningPublicKey(rawCertURL string) (*rsa.PublicKey, error) {
+// resolveSigningPublicKey obtiene de caché o descarga con contexto cancelable y valida la cadena X.509 de Amazon Alexa.
+func (v *Verifier) resolveSigningPublicKey(ctx context.Context, rawCertURL string) (*rsa.PublicKey, error) {
 	parsedURL, err := ValidateCertChainURL(rawCertURL)
 	if err != nil {
 		return nil, err
@@ -225,7 +230,7 @@ func (v *Verifier) resolveSigningPublicKey(rawCertURL string) (*rsa.PublicKey, e
 		return cached.pubKey, nil
 	}
 
-	req, err := http.NewRequest(http.MethodGet, canonicalURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, canonicalURL, nil)
 	if err != nil {
 		return nil, err
 	}
