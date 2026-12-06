@@ -16,12 +16,12 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icon-180.png"/>
 
   <!-- Inicialización inmediata de tema (Evita destello FOUC antes del primer render) -->
-  <script src="/js/theme-init.js?v=41"></script>
+  <script src="/js/theme-init.js?v=42"></script>
 
   <!-- Hojas de estilo CSS modulares -->
-  <link rel="stylesheet" href="/css/app.css?v=41"/>
-  <link rel="stylesheet" href="/css/player.css?v=41"/>
-  <link rel="stylesheet" href="/css/views.css?v=41"/>
+  <link rel="stylesheet" href="/css/app.css?v=42"/>
+  <link rel="stylesheet" href="/css/player.css?v=42"/>
+  <link rel="stylesheet" href="/css/views.css?v=42"/>
 </head>
 <body>
   <div id="app">
@@ -1168,7 +1168,8 @@
         <button id="btnClosePartyQrModal" class="btn-close-modal" type="button" aria-label="Cerrar">✕</button>
       </div>
       <div id="partyQrSvgBox" class="party-qr-box"></div>
-      <div id="partyQrUrlText" style="font-size:0.78rem; color:var(--text-muted); word-break:break-all; margin:10px 0;"></div>
+      <input type="text" id="partyQrUrlInput" class="party-qr-url-input" aria-label="URL de Modo Fiesta para invitados" spellcheck="false"/>
+      <div id="partyQrHint" class="party-qr-hint">Tus invitados deben estar en el mismo Wi-Fi. Puedes editar la IP arriba si usas otro dominio o dirección local.</div>
       <button type="button" id="btnCopyPartyQrModal" class="btn-primary" style="width:100%;">📋 Copiar enlace para invitados</button>
     </div>
   </div>
@@ -1251,7 +1252,7 @@
   </div>
 
   <!-- Scripts ES Modules Nativos (Sin dependencias ni Node.js) -->
-  <script type="module" src="/js/app.js?v=41"></script>
+  <script type="module" src="/js/app.js?v=42"></script>
 </body>
 </html>
 

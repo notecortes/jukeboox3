@@ -4,7 +4,7 @@
 // =====================================================================
 
 import * as api from './api.js';
-import { state, subscribe, notifyListeners, updatePlayerState } from './state.js';
+import { state, subscribe, notifyListeners, updatePlayerState, updateQueueState } from './state.js';
 import { escapeHtml, sanitizeCoverURL, sanitizeThumbnailURL, sanitizeMediumCoverURL, sanitizeHTTPSRedirectURL, safeGetStorage, safeSetStorage } from './sanitize.js';
 import { formatTime, renderSleepTimerUI, showToast, parseDSPBands, formatEQPresetString, renderEQSliders, syncSettingsAudioControls } from './player.js';
 import { openNowPlaying } from './gestures.js';
@@ -1787,10 +1787,32 @@ async function renderFolderBrowser(container, path = '') {
   }
 }
 
-// createTrackRow construye el elemento visual de una pista con botón de favorito y menú contextual.
+// createTrackRow construye el elemento visual de una pista con botón de favorito, menú contextual o botón de Modo Fiesta.
 function createTrackRow(track, onPlayClick) {
   const row = document.createElement('div');
   row.className = 'track-row';
+
+  if (isPartyGuestMode()) {
+    row.innerHTML = `
+      <span class="track-number">${track.track_number || '•'}</span>
+      <div class="track-info">
+        <div class="track-title">${escapeHtml(track.title || 'Pista')}</div>
+        <div class="track-artist">${escapeHtml(track.artist || 'Artista')}</div>
+      </div>
+      <div class="track-right">
+        <span class="badge-format">${escapeHtml(track.format || 'FLAC')}</span>
+        <span class="track-duration">${formatTime(track.duration)}</span>
+        <button type="button" class="btn-secondary btn-party-add" title="Añadir al final de la cola">+ Cola</button>
+      </div>
+    `;
+    const triggerPartyAdd = (e) => {
+      e.stopPropagation();
+      requestPartyTrack(track);
+    };
+    row.addEventListener('click', triggerPartyAdd);
+    row.querySelector('.btn-party-add')?.addEventListener('click', triggerPartyAdd);
+    return row;
+  }
 
   const isFav = !!track.favorite;
   row.innerHTML = `
@@ -5229,24 +5251,36 @@ function bindContextMenu() {
   // Acciones
   document.getElementById('cmenuPlayNow')?.addEventListener('click', () => {
     if (state.ui.contextMenuTarget) {
-      api.addToQueue({ track_ids: [state.ui.contextMenuTarget.id], mode: 'play_now' });
-      showToast('Reproduciendo pista ahora');
+      if (isPartyGuestMode()) {
+        requestPartyTrack(state.ui.contextMenuTarget);
+      } else {
+        api.addToQueue({ track_ids: [state.ui.contextMenuTarget.id], mode: 'play_now' });
+        showToast('Reproduciendo pista ahora');
+      }
     }
     closeContextMenu();
   });
 
   document.getElementById('cmenuPlayNext')?.addEventListener('click', () => {
     if (state.ui.contextMenuTarget) {
-      api.addToQueue({ track_ids: [state.ui.contextMenuTarget.id], mode: 'play_next' });
-      showToast('Pista añadida a continuación');
+      if (isPartyGuestMode()) {
+        requestPartyTrack(state.ui.contextMenuTarget);
+      } else {
+        api.addToQueue({ track_ids: [state.ui.contextMenuTarget.id], mode: 'play_next' });
+        showToast('Pista añadida a continuación');
+      }
     }
     closeContextMenu();
   });
 
   document.getElementById('cmenuAppend')?.addEventListener('click', () => {
     if (state.ui.contextMenuTarget) {
-      api.addToQueue({ track_ids: [state.ui.contextMenuTarget.id], mode: 'append' });
-      showToast('Pista encolada al final');
+      if (isPartyGuestMode()) {
+        requestPartyTrack(state.ui.contextMenuTarget);
+      } else {
+        api.addToQueue({ track_ids: [state.ui.contextMenuTarget.id], mode: 'append' });
+        showToast('Pista encolada al final');
+      }
     }
     closeContextMenu();
   });
@@ -5503,19 +5537,40 @@ function isPartyGuestMode() {
   return partyGuestEnabled;
 }
 
-// requestPartyTrack añade una canción al final de la cola en Modo Fiesta mostrando la cuota restante.
+// requestPartyTrack añade una canción al final de la cola en Modo Fiesta mostrando la cuota restante y sincronizando la cola.
 async function requestPartyTrack(track) {
   if (!track || !track.id) return;
   try {
     const res = await api.partyAddTrack(track.id);
-    showToast(`🎉 Añadida a la cola: ${track.title} (quedan ${res.guest_remaining})`);
+    showToast(`🎉 En cola: ${track.title} (te quedan ${res.guest_remaining})`);
     const quotaEl = document.getElementById('partyGuestQuotaText');
     if (quotaEl) {
-      quotaEl.textContent = `Puedes buscar canciones y pedirlas sin cortar la música (quedan ${res.guest_remaining} peticiones).`;
+      quotaEl.textContent = `Canción añadida a la cola • Te quedan ${res.guest_remaining} peticiones disponibles.`;
     }
+    Promise.all([
+      api.getQueue().then((q) => {
+        if (q && Array.isArray(q.queue)) updateQueueState(q.queue);
+      }),
+      api.getStatus().then((st) => {
+        if (st) updatePlayerState(st);
+      })
+    ]).catch(() => {});
   } catch (err) {
     showToast(err.message || 'No se pudo añadir la canción en Modo Fiesta');
   }
+}
+
+// refreshPartyGuestBanner consulta /api/party/status y actualiza el aviso superior del invitado.
+async function refreshPartyGuestBanner() {
+  try {
+    const st = await api.getPartyStatus();
+    const quotaEl = document.getElementById('partyGuestQuotaText');
+    if (quotaEl) {
+      quotaEl.textContent = st.enabled
+        ? `Toca cualquier canción para añadirla a la cola (quedan ${st.guest_remaining} de ${st.max_tracks} cada ${st.window_minutes} min).`
+        : '⚠️ El anfitrión tiene desactivado el Modo Fiesta en este momento.';
+    }
+  } catch (_) {}
 }
 
 // initPartyGuestMode detecta ?party=1 en la URL y activa la vista restringida para invitados de fiesta.
@@ -5528,15 +5583,13 @@ async function initPartyGuestMode() {
   const banner = document.getElementById('partyGuestBanner');
   if (banner) banner.classList.remove('hidden');
 
-  try {
-    const st = await api.getPartyStatus();
-    const quotaEl = document.getElementById('partyGuestQuotaText');
-    if (quotaEl) {
-      quotaEl.textContent = st.enabled
-        ? `Busca canciones y pídelas en la cola (quedan ${st.guest_remaining} de ${st.max_tracks} cada ${st.window_minutes} min).`
-        : 'El anfitrión ha pausado temporalmente el Modo Fiesta.';
+  await refreshPartyGuestBanner();
+
+  subscribe((event) => {
+    if (event === 'party_updated') {
+      refreshPartyGuestBanner();
     }
-  } catch (_) {}
+  });
 
   document.getElementById('btnExitPartyGuest')?.addEventListener('click', () => {
     const cleanUrl = window.location.pathname + window.location.hash;
@@ -5637,7 +5690,28 @@ function bindAdminPinAndPartyControls() {
 
   const chkParty = document.getElementById('settingPartyEnabled');
   const selLimit = document.getElementById('settingPartyLimit');
-  const getPartyURL = () => `${window.location.origin}/?party=1`;
+
+  // resolveSmartPartyURL obtiene la URL Wi-Fi escaneable por móviles sustituyendo localhost por la IP LAN del servidor.
+  const resolveSmartPartyURL = async () => {
+    const loc = window.location;
+    const host = loc.hostname;
+    const portSuffix = loc.port ? `:${loc.port}` : '';
+    if (host !== 'localhost' && host !== '127.0.0.1' && host !== '::1') {
+      return `${loc.origin}/?party=1`;
+    }
+    try {
+      const sec = await api.getSecurityStatus();
+      const hosts = Array.isArray(sec?.san_hosts) ? sec.san_hosts : [];
+      const pick =
+        hosts.find((h) => /^192\.168\.\d+\.\d+$/.test(h)) ||
+        hosts.find((h) => /^10\.\d+\.\d+\.\d+$/.test(h)) ||
+        hosts.find((h) => typeof h === 'string' && h.endsWith('.local') && h !== 'localhost');
+      if (pick) {
+        return `${loc.protocol}//${pick}${portSuffix}/?party=1`;
+      }
+    } catch (_) {}
+    return `${loc.origin}/?party=1`;
+  };
 
   const syncPartyUI = async () => {
     try {
@@ -5648,45 +5722,99 @@ function bindAdminPinAndPartyControls() {
   };
   syncPartyUI();
 
-  const saveParty = async () => {
+  subscribe((event, payload) => {
+    if (event === 'party_updated' && payload) {
+      if (chkParty) chkParty.checked = Boolean(payload.enabled);
+      if (selLimit && payload.max_tracks) selLimit.value = String(payload.max_tracks);
+    }
+  });
+
+  const saveParty = async (silentToast = false) => {
     const enabled = Boolean(chkParty?.checked);
     const limit = parseInt(selLimit?.value || '3', 10) || 3;
     try {
       await api.setPartyConfig(enabled, limit, 15);
-      showToast(enabled ? '🎉 Modo Fiesta activado' : 'Modo Fiesta desactivado');
+      if (!silentToast) {
+        showToast(enabled ? '🎉 Modo Fiesta activado' : 'Modo Fiesta desactivado');
+      }
+      return true;
     } catch (err) {
       showToast(`No se pudo actualizar Modo Fiesta: ${err.message}`);
       syncPartyUI();
+      return false;
     }
   };
-  chkParty?.addEventListener('change', saveParty);
-  selLimit?.addEventListener('change', saveParty);
+  chkParty?.addEventListener('change', () => saveParty(false));
+  selLimit?.addEventListener('change', () => saveParty(false));
 
-  const copyPartyLink = async () => {
-    const url = getPartyURL();
+  // ensurePartyActive activa automáticamente el Modo Fiesta al mostrar o copiar el QR para que los invitados puedan encolar.
+  const ensurePartyActive = async () => {
+    if (chkParty && !chkParty.checked) {
+      chkParty.checked = true;
+      const ok = await saveParty(true);
+      if (ok) {
+        showToast('🎉 Modo Fiesta activado automáticamente');
+      }
+      return ok;
+    }
+    return true;
+  };
+
+  const copyPartyLink = async (customUrl = '') => {
+    const ok = await ensurePartyActive();
+    if (!ok) return;
+    const url = customUrl || (await resolveSmartPartyURL());
     try {
       await navigator.clipboard.writeText(url);
-      showToast('Enlace de fiesta copiado al portapapeles');
+      showToast('Enlace de Modo Fiesta copiado al portapapeles');
     } catch (_) {
       showToast(url);
     }
   };
 
-  document.getElementById('btnCopyPartyURL')?.addEventListener('click', copyPartyLink);
-  document.getElementById('btnCopyPartyQrModal')?.addEventListener('click', copyPartyLink);
+  document.getElementById('btnCopyPartyURL')?.addEventListener('click', () => copyPartyLink(''));
 
-  document.getElementById('btnShowPartyQR')?.addEventListener('click', () => {
+  const urlInput = document.getElementById('partyQrUrlInput');
+  const svgBox = document.getElementById('partyQrSvgBox');
+  const hintEl = document.getElementById('partyQrHint');
+
+  const updateQrFromInput = () => {
+    if (!svgBox || !urlInput) return;
+    const val = urlInput.value.trim() || `${window.location.origin}/?party=1`;
+    svgBox.innerHTML = renderQRCodeSVG(val, 220);
+    if (hintEl) {
+      if (val.includes('localhost') || val.includes('127.0.0.1')) {
+        hintEl.textContent = '⚠️ Estás usando "localhost". Sustituye localhost arriba por la IP Wi-Fi de tu AuraBox (ej. 192.168.1.50) para que otros móviles puedan entrar.';
+        hintEl.style.color = 'var(--color-warning)';
+      } else {
+        hintEl.textContent = 'Tus invitados deben estar en el mismo Wi-Fi. Escanea el código con la cámara del móvil para pedir canciones.';
+        hintEl.style.color = 'var(--text-muted)';
+      }
+    }
+  };
+
+  urlInput?.addEventListener('input', updateQrFromInput);
+
+  document.getElementById('btnCopyPartyQrModal')?.addEventListener('click', () => {
+    copyPartyLink(urlInput?.value?.trim() || '');
+  });
+
+  document.getElementById('btnShowPartyQR')?.addEventListener('click', async () => {
     const modal = document.getElementById('partyQrModal');
-    const svgBox = document.getElementById('partyQrSvgBox');
-    const urlText = document.getElementById('partyQrUrlText');
     if (!modal || !svgBox) return;
 
-    const url = getPartyURL();
-    svgBox.innerHTML = renderQRCodeSVG(url, 220);
-    if (urlText) urlText.textContent = url;
+    const ok = await ensurePartyActive();
+    if (!ok) return;
+
+    const url = await resolveSmartPartyURL();
+    if (urlInput) {
+      urlInput.value = url;
+    }
+    updateQrFromInput();
 
     const close = () => modal.classList.remove('active');
-    document.getElementById('btnClosePartyQrModal').onclick = close;
+    const closeBtn = document.getElementById('btnClosePartyQrModal');
+    if (closeBtn) closeBtn.onclick = close;
     modal.onclick = (e) => {
       if (e.target === modal) close();
     };

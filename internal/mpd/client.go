@@ -2731,6 +2731,7 @@ func (c *Client) EnqueueTracks(tracks []db.Track, mode string) {
 	c.mu.Lock()
 	ver := c.queueVersion.Add(1)
 	wasEmpty := (len(c.queue) == 0)
+	wasStopped := (c.state.Status == "stop" || c.state.Status == "")
 	insertPos := c.state.CurrentIndex + 1
 	if insertPos < 0 || insertPos > len(c.queue) {
 		insertPos = len(c.queue)
@@ -2768,10 +2769,11 @@ func (c *Client) EnqueueTracks(tracks []db.Track, mode string) {
 		}
 
 	default: // "append"
+		startPlayIdx := len(c.queue)
 		c.queue = append(c.queue, tracks...)
-		if wasEmpty {
-			c.state.CurrentIndex = 0
-			first := c.queue[0]
+		if wasEmpty || wasStopped {
+			c.state.CurrentIndex = startPlayIdx
+			first := c.queue[startPlayIdx]
 			c.state.CurrentTrack = &first
 			c.state.Duration = first.Duration
 			c.state.ElapsedTime = 0
@@ -2781,7 +2783,7 @@ func (c *Client) EnqueueTracks(tracks []db.Track, mode string) {
 
 	c.state.QueueLength = len(c.queue)
 	currIdx := c.state.CurrentIndex
-	needPlay := (mode == "play_now" || (mode == "append" && wasEmpty))
+	needPlay := (mode == "play_now" || (mode == "append" && (wasEmpty || wasStopped)))
 	if needPlay {
 		c.state.LastError = ""
 		c.state.StreamTitle = ""
@@ -3257,7 +3259,7 @@ func (c *Client) applyQueueDeltaToMPD(ver uint64, tracks []db.Track, mode string
 		return
 	}
 	if !c.mpdQueueSynced.Load() || c.pendingMPDSync.Load() || c.syncedVersion.Load() != ver-1 {
-		c.reconcileQueueWithMPDLocked(ver, mode == "play_now")
+		c.reconcileQueueWithMPDLocked(ver, autoPlay)
 		return
 	}
 
@@ -3303,7 +3305,7 @@ func (c *Client) applyQueueDeltaToMPD(ver uint64, tracks []db.Track, mode string
 		return
 	}
 
-	for _, t := range tracks {
+	for offset, t := range tracks {
 		if c.queueVersion.Load() != ver {
 			return
 		}
@@ -3315,8 +3317,20 @@ func (c *Client) applyQueueDeltaToMPD(ver uint64, tracks []db.Track, mode string
 				c.triggerReconnect()
 				return
 			}
-			c.reconcileQueueWithMPDLocked(ver, false)
+			c.reconcileQueueWithMPDLocked(ver, offset == 0 && autoPlay)
 			return
+		} else if offset == 0 && autoPlay {
+			if _, err := c.sendRawCommand(fmt.Sprintf("play %d\n", playIdx)); err != nil {
+				if !isMPDAckError(err) {
+					c.mpdQueueSynced.Store(false)
+					c.pendingMPDSync.Store(true)
+					c.triggerReconnect()
+					return
+				}
+				c.reconcileQueueWithMPDLocked(ver, true)
+				return
+			}
+			c.markControlUpdate()
 		}
 	}
 

@@ -1786,6 +1786,63 @@ func TestNextDuringPhase2PlaysImmediately(t *testing.T) {
 	}
 }
 
+// TestAppendStartsPlaybackWhenStoppedOnNonEmptyQueue verifica que pedir una canción en Modo Fiesta ("append") cuando la cola anterior había terminado ("stop") arranca automáticamente la reproducción en MPD.
+func TestAppendStartsPlaybackWhenStoppedOnNonEmptyQueue(t *testing.T) {
+	tmpDir := t.TempDir()
+	sockPath := filepath.Join(tmpDir, "party_append_mpd.sock")
+	srv := startStatefulMockMPDServer(t, sockPath)
+
+	c := NewClient(sockPath, "127.0.0.1", "0", nil, nil)
+	t.Cleanup(c.Close)
+	c.tryConnect()
+
+	t0 := db.Track{ID: 1, Path: "/music/local/prev1.flac", Title: "Prev1", Artist: "A1", Duration: 180}
+	t1 := db.Track{ID: 2, Path: "/music/local/prev2.flac", Title: "Prev2", Artist: "A2", Duration: 200}
+	tParty := db.Track{ID: 3, Path: "/music/local/party.flac", Title: "PartyHit", Artist: "Guest", Duration: 210}
+
+	// Cargar una cola previa sin autoPlay (simulando una cola que ya terminó y quedó en "stop")
+	c.ReplaceQueue([]db.Track{t0, t1}, false)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if c.mpdQueueSynced.Load() && c.syncedVersion.Load() == c.queueVersion.Load() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	srv.mu.Lock()
+	srv.state = "stop"
+	srv.mu.Unlock()
+	c.mu.Lock()
+	c.state.Status = "stop"
+	c.mu.Unlock()
+
+	// Un invitado en Modo Fiesta pide tParty mediante EnqueueTracks(..., "append")
+	c.EnqueueTracks([]db.Track{tParty}, "append")
+
+	st := c.GetState()
+	if st.Status != "play" || st.CurrentIndex != 2 {
+		t.Fatalf("se esperaba auto-play en índice 2 al anexar sobre cola detenida, obtenido status=%q idx=%d", st.Status, st.CurrentIndex)
+	}
+
+	deadline2 := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline2) {
+		srv.mu.Lock()
+		mpdSt := srv.state
+		mpdSong := srv.song
+		plLen := len(srv.playlist)
+		srv.mu.Unlock()
+		if mpdSt == "play" && mpdSong == 2 && plLen == 3 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	t.Fatalf("MPD no arrancó la pista anexada en índice 2: state=%q song=%d playlist=%v", srv.state, srv.song, srv.playlist)
+}
+
 
 
 

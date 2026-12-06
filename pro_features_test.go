@@ -259,6 +259,7 @@ func TestSecurityCSRFSeekAndCoversHD(t *testing.T) {
 
 	hub := events.NewHub()
 	player := mpd.NewClient(filepath.Join(tmpDir, "missing.sock"), "127.0.0.1", "0", hub, database)
+	t.Cleanup(player.Close)
 	srv := &Server{
 		database:    database,
 		eventsHub:   hub,
@@ -390,6 +391,7 @@ func TestAdminPINPartyModeAndAlbumHomonyms(t *testing.T) {
 
 	hub := events.NewHub()
 	player := mpd.NewClient(filepath.Join(tmpDir, "missing.sock"), "127.0.0.1", "0", hub, database)
+	t.Cleanup(player.Close)
 	srv := &Server{
 		database:    database,
 		eventsHub:   hub,
@@ -458,6 +460,9 @@ func TestAdminPINPartyModeAndAlbumHomonyms(t *testing.T) {
 	mux.ServeHTTP(recAdd1, reqAdd1)
 	if recAdd1.Code != http.StatusOK {
 		t.Fatalf("esperaba 200 en 1ª petición fiesta, obtenido %d (%s)", recAdd1.Code, recAdd1.Body.String())
+	}
+	if q := player.GetQueue(); len(q) != 1 || q[0].ID != savedB.ID {
+		t.Fatalf("la canción pedida en Modo Fiesta no entró en la cola: %+v", q)
 	}
 
 	reqAdd2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4080/api/party/add", bytes.NewBufferString(`{"track_id":`+strconvFormatInt64(savedA.ID)+`}`))

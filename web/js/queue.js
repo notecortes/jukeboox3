@@ -231,6 +231,7 @@ export function renderQueueList() {
 
     // Tap en el elemento para saltar a la posición exacta de la cola sin disparar reproducción tras arrastrar
     item.addEventListener('click', (e) => {
+      if (document.body.classList.contains('party-guest')) return;
       if (e.target.closest('.queue-drag-handle')) return;
       if (Date.now() < (Number(elOrContainerSuppress(container)) || 0)) return;
       container.querySelectorAll('.queue-item.active').forEach((el) => el.classList.remove('active'));
@@ -258,6 +259,7 @@ function elOrContainerSuppress(container) {
 
 // attachQueueTouchGestures implementa deslizamiento lateral para borrar y reordenamiento táctil/ratón Drag & Drop.
 function attachQueueTouchGestures(el, index) {
+  if (document.body.classList.contains('party-guest')) return;
   let startX = 0;
   let startY = 0;
   let isSwiping = false;

@@ -425,12 +425,14 @@ func (s *Server) handlePartyAdd(w http.ResponseWriter, r *http.Request) {
 	s.partyMode.mu.Unlock()
 
 	s.player.EnqueueTracks([]db.Track{*track}, "append")
+	queueLen := len(s.player.GetQueue())
 
 	jsonResponse(w, http.StatusOK, map[string]interface{}{
 		"status":          "ok",
 		"track_title":     track.Title,
 		"track_artist":    track.Artist,
 		"guest_remaining": remaining,
+		"queue_length":    queueLen,
 	})
 }
 

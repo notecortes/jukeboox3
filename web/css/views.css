@@ -2132,6 +2132,41 @@
   background: var(--accent-gradient);
 }
 
+/* Modales de Diálogo Centrados (QR Fiesta, PIN Admin, Editor Álbum, Signal Path) */
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10030;
+  background: rgba(5, 7, 14, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.dialog-overlay.active {
+  display: flex;
+}
+
+.dialog-sheet {
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xl);
+  padding: 20px;
+  box-shadow: var(--shadow-elevated);
+  max-height: 90vh;
+  overflow-y: auto;
+  color: var(--text-primary);
+}
+
+.dialog-title {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
 /* Modal Editor de Metadatos y Carátula */
 .album-editor-sheet {
   max-width: 440px;
@@ -2155,6 +2190,7 @@
 
 .editor-field input[type="text"],
 .editor-field input[type="number"],
+.editor-field input[type="password"],
 .editor-field input[type="file"] {
   width: 100%;
   min-height: 40px;
@@ -2232,19 +2268,79 @@
 }
 
 body.party-guest [data-tab="settings"],
+body.party-guest [data-tab="mixes"],
 body.party-guest #btnQueueClear,
 body.party-guest #btnQueueShuffle,
-body.party-guest #btnEditAlbumMetadata {
+body.party-guest #btnEditAlbumMetadata,
+body.party-guest #btnPlayAlbumNow,
+body.party-guest #btnFetchOnlineCover,
+body.party-guest #btnPlayArtistAll,
+body.party-guest #btnShuffleArtistAll,
+body.party-guest #btnArtistSmartMix,
+body.party-guest #btnRandomAlbum,
+body.party-guest #btnToggleSelectAlbums,
+body.party-guest #btnHeaderKioskVU,
+body.party-guest #queueList .queue-drag-handle,
+body.party-guest #queueList .queue-item button,
+body.party-guest .np-controls-row,
+body.party-guest .np-volume-section,
+body.party-guest #npBtnQuickMix,
+body.party-guest #miniBtnPlayPause,
+body.party-guest #miniBtnNext {
   display: none !important;
+}
+
+body.party-guest #npTimelineScrubber {
+  pointer-events: none;
+}
+
+.btn-party-add {
+  padding: 5px 11px !important;
+  min-height: 30px !important;
+  height: 30px !important;
+  font-size: 0.76rem !important;
+  font-weight: 700 !important;
+  border-radius: var(--radius-full) !important;
+  background: rgba(124, 58, 237, 0.22) !important;
+  border: 1px solid rgba(139, 92, 246, 0.55) !important;
+  color: var(--text-primary) !important;
+  white-space: nowrap;
+}
+
+.btn-party-add:active {
+  transform: scale(0.95);
 }
 
 .party-qr-box {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 12px;
   background: #ffffff;
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card);
-  margin: 4px auto;
+  margin: 6px auto;
+}
+
+.party-qr-url-input {
+  width: 100%;
+  min-height: 38px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  text-align: center;
+  margin-top: 8px;
+}
+
+.party-qr-hint {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  margin: 6px 0 10px 0;
+  line-height: 1.35;
 }
 
 

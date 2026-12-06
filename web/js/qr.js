@@ -4,12 +4,12 @@
 // =====================================================================
 
 const QR_VERSIONS = [
-  { ver: 1, size: 21, total: 26, data: 19, ec: 7, align: [] },
-  { ver: 2, size: 25, total: 44, data: 34, ec: 10, align: [6, 18] },
-  { ver: 3, size: 29, total: 70, data: 55, ec: 15, align: [6, 22] },
-  { ver: 4, size: 33, total: 100, data: 80, ec: 20, align: [6, 26] },
-  { ver: 5, size: 37, total: 134, data: 108, ec: 26, align: [6, 30] },
-  { ver: 6, size: 41, total: 172, data: 136, ec: 36, align: [6, 34] }
+  { ver: 1, size: 21, total: 26, data: 19, ec: 7, blocks: 1, align: [] },
+  { ver: 2, size: 25, total: 44, data: 34, ec: 10, blocks: 1, align: [6, 18] },
+  { ver: 3, size: 29, total: 70, data: 55, ec: 15, blocks: 1, align: [6, 22] },
+  { ver: 4, size: 33, total: 100, data: 80, ec: 20, blocks: 1, align: [6, 26] },
+  { ver: 5, size: 37, total: 134, data: 108, ec: 26, blocks: 1, align: [6, 30] },
+  { ver: 6, size: 41, total: 172, data: 136, ec: 36, blocks: 2, align: [6, 34] }
 ];
 
 // gfMul multiplica dos bytes en el cuerpo de Galois GF(256) con polinomio 0x11d.
@@ -85,8 +85,29 @@ function encodeQRByteData(text, spec) {
     codewords.push(padToggle % 2 === 0 ? 0xec : 0x11);
     padToggle++;
   }
-  const ecBytes = rsComputeRemainder(codewords, spec.ec);
-  return codewords.concat(ecBytes);
+  const numBlocks = spec.blocks || 1;
+  if (numBlocks === 1) {
+    const ecBytes = rsComputeRemainder(codewords, spec.ec);
+    return codewords.concat(ecBytes);
+  }
+
+  const dataPerBlock = Math.floor(spec.data / numBlocks);
+  const ecPerBlock = Math.floor(spec.ec / numBlocks);
+  const dataBlocks = [];
+  const ecBlocks = [];
+  for (let b = 0; b < numBlocks; b++) {
+    const slice = codewords.slice(b * dataPerBlock, (b + 1) * dataPerBlock);
+    dataBlocks.push(slice);
+    ecBlocks.push(rsComputeRemainder(slice, ecPerBlock));
+  }
+  const interleaved = [];
+  for (let i = 0; i < dataPerBlock; i++) {
+    for (let b = 0; b < numBlocks; b++) interleaved.push(dataBlocks[b][i]);
+  }
+  for (let i = 0; i < ecPerBlock; i++) {
+    for (let b = 0; b < numBlocks; b++) interleaved.push(ecBlocks[b][i]);
+  }
+  return interleaved;
 }
 
 // buildQRMatrix construye la matriz booleana del código QR aplicando patrón de máscara 0.
@@ -201,7 +222,7 @@ export function renderQRCodeSVG(text, sizePx = 220) {
       }
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${sizePx}" height="${sizePx}" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges" role="img" aria-label="Código QR de acceso Fiesta">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${sizePx}" height="${sizePx}" style="width:${sizePx}px;height:${sizePx}px;display:block;" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges" role="img" aria-label="Código QR de acceso Fiesta">
     <rect width="${total}" height="${total}" fill="#ffffff"/>
     <g fill="#0f172a">${rects}</g>
   </svg>`;

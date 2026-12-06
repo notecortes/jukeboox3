@@ -52,8 +52,8 @@ function setupMiniPlayerGestures() {
       return;
     }
 
-    // Swipe Horizontal (deslizar izquierda o derecha al menos 50px)
-    if (absX > 50 && absX > absY) {
+    // Swipe Horizontal (deslizar izquierda o derecha al menos 50px; bloqueado en modo invitado de fiesta)
+    if (absX > 50 && absX > absY && !document.body.classList.contains('party-guest')) {
       if (diffX < 0) {
         // Deslizar izquierda -> Pista siguiente
         triggerNextWithFeedback(miniPlayer);
