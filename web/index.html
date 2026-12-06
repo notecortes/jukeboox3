@@ -16,12 +16,12 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icon-180.png"/>
 
   <!-- Inicialización inmediata de tema (Evita destello FOUC antes del primer render) -->
-  <script src="/js/theme-init.js?v=39"></script>
+  <script src="/js/theme-init.js?v=40"></script>
 
   <!-- Hojas de estilo CSS modulares -->
-  <link rel="stylesheet" href="/css/app.css?v=39"/>
-  <link rel="stylesheet" href="/css/player.css?v=39"/>
-  <link rel="stylesheet" href="/css/views.css?v=39"/>
+  <link rel="stylesheet" href="/css/app.css?v=40"/>
+  <link rel="stylesheet" href="/css/player.css?v=40"/>
+  <link rel="stylesheet" href="/css/views.css?v=40"/>
 </head>
 <body>
   <div id="app">
@@ -102,6 +102,13 @@
 
     <!-- Contenido Principal Dinámico -->
     <main class="main-content">
+      <div id="partyGuestBanner" class="party-guest-banner hidden">
+        <div>
+          <strong>🎉 Modo Fiesta Activo</strong>
+          <span id="partyGuestQuotaText">Busca canciones y añádelas a la cola sin interrumpir la música.</span>
+        </div>
+        <button type="button" id="btnExitPartyGuest" class="btn-secondary" style="font-size:0.75rem;">Salir</button>
+      </div>
       <!-- 1. Vista Biblioteca -->
       <section id="viewLibrary" class="view-container active">
         <!-- Sub-pestañas superiores -->
@@ -579,6 +586,76 @@
           </div>
         </div>
 
+        <!-- Seguridad PIN, Modo Fiesta con QR y Android Auto (OpenSubsonic) -->
+        <div class="settings-section">
+          <div class="settings-section-title">Seguridad, Modo Fiesta QR y Android Auto</div>
+
+          <!-- 1. PIN de Administrador -->
+          <div class="settings-card" style="margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+              <div>
+                <div style="font-weight:700; font-size:0.95rem;">🔐 PIN de Administrador</div>
+                <div id="adminPinStatusText" style="font-size:0.78rem; color:var(--text-muted);">Comprobando estado...</div>
+              </div>
+              <span class="badge-format" id="adminPinBadge">Libre</span>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px;">
+              <button type="button" id="btnOpenAdminPinModal" class="btn-secondary">Configurar / Cambiar PIN</button>
+              <button type="button" id="btnLockAdminSession" class="btn-secondary hidden">🔒 Bloquear sesión</button>
+            </div>
+          </div>
+
+          <!-- 2. Modo Fiesta con QR -->
+          <div class="settings-card" style="margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
+              <div>
+                <div style="font-weight:700; font-size:0.95rem;">🎉 Modo Fiesta (Jukebox QR)</div>
+                <div style="font-size:0.78rem; color:var(--text-secondary);">Tus invitados escanean el QR y piden canciones sin poder borrar la cola ni tocar ajustes.</div>
+              </div>
+              <label class="toggle-switch" title="Activar o desactivar Modo Fiesta">
+                <input type="checkbox" id="settingPartyEnabled"/>
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px;">
+              <label style="font-size:0.78rem; color:var(--text-secondary);">Máx. canciones por invitado:
+                <select id="settingPartyLimit" class="filter-decade-select" style="margin-left:4px;">
+                  <option value="2">2 cada 15 min</option>
+                  <option value="3" selected>3 cada 15 min</option>
+                  <option value="5">5 cada 15 min</option>
+                  <option value="10">10 cada 15 min</option>
+                </select>
+              </label>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px;">
+              <button type="button" id="btnShowPartyQR" class="btn-primary">📱 Mostrar Código QR</button>
+              <button type="button" id="btnCopyPartyURL" class="btn-secondary">📋 Copiar enlace invitado</button>
+            </div>
+          </div>
+
+          <!-- 3. Android Auto / CarPlay (OpenSubsonic) -->
+          <div class="settings-card" id="subsonicSettingsCard">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+              <div>
+                <div style="font-weight:700; font-size:0.95rem;">🚗 Android Auto / CarPlay (OpenSubsonic)</div>
+                <div style="font-size:0.78rem; color:var(--text-secondary);">Conecta <strong>Symfonium</strong>, <strong>Ultrasonic</strong> o <strong>Amperfy</strong> desde el coche o fuera de casa.</div>
+              </div>
+              <span class="badge-format" id="subsonicStatusBadge">Activo</span>
+            </div>
+            <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:10px;">
+              URL del servidor: <code id="subsonicServerURL">--</code>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+              <input type="text" id="subsonicUserInput" placeholder="Usuario (ej. aurabox)" style="height:36px; border-radius:var(--radius-sm); background:var(--bg-surface-elevated); border:1px solid var(--border-subtle); color:var(--text-primary); padding:0 10px; font-size:0.85rem;"/>
+              <input type="password" id="subsonicPassInput" placeholder="Contraseña nueva..." style="height:36px; border-radius:var(--radius-sm); background:var(--bg-surface-elevated); border:1px solid var(--border-subtle); color:var(--text-primary); padding:0 10px; font-size:0.85rem;"/>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <button type="button" id="btnSaveSubsonicConfig" class="btn-secondary">💾 Guardar acceso coche</button>
+              <span id="subsonicPassHint" style="font-size:0.74rem; color:var(--text-muted);"></span>
+            </div>
+          </div>
+        </div>
+
         <!-- Control por Voz Amazon Alexa / Echo Dot -->
         <div class="settings-section">
           <div class="settings-section-title">Control por Voz (Amazon Alexa / Echo Dot)</div>
@@ -1026,8 +1103,46 @@
     </div>
   </div>
 
+  <!-- Modal PIN de Administrador -->
+  <div id="adminPinModal" class="dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="adminPinModalTitle">
+    <div class="dialog-sheet album-editor-sheet">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 id="adminPinModalTitle" class="dialog-title" style="margin:0;">🔐 PIN de Administrador</h3>
+        <button id="btnCloseAdminPinModal" class="btn-close-modal" type="button" aria-label="Cerrar">✕</button>
+      </div>
+      <form id="formAdminPin" class="album-editor-form">
+        <div id="adminPinModeDesc" style="font-size:0.82rem; color:var(--text-secondary);"></div>
+        <label class="editor-field" id="adminCurrentPinGroup">
+          <span>PIN actual</span>
+          <input type="password" id="inputCurrentAdminPin" inputmode="numeric" autocomplete="current-password" placeholder="PIN actual"/>
+        </label>
+        <label class="editor-field" id="adminNewPinGroup">
+          <span>Nuevo PIN (4–16 caracteres, vacío para desactivar)</span>
+          <input type="password" id="inputNewAdminPin" inputmode="numeric" autocomplete="new-password" placeholder="Ej. 1234"/>
+        </label>
+        <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:10px;">
+          <button type="button" id="btnCancelAdminPin" class="btn-secondary">Cancelar</button>
+          <button type="submit" class="btn-primary">Confirmar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Código QR Modo Fiesta -->
+  <div id="partyQrModal" class="dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="partyQrTitle">
+    <div class="dialog-sheet album-editor-sheet" style="text-align:center;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 id="partyQrTitle" class="dialog-title" style="margin:0;">🎉 Escanea y pide música</h3>
+        <button id="btnClosePartyQrModal" class="btn-close-modal" type="button" aria-label="Cerrar">✕</button>
+      </div>
+      <div id="partyQrSvgBox" class="party-qr-box"></div>
+      <div id="partyQrUrlText" style="font-size:0.78rem; color:var(--text-muted); word-break:break-all; margin:10px 0;"></div>
+      <button type="button" id="btnCopyPartyQrModal" class="btn-primary" style="width:100%;">📋 Copiar enlace para invitados</button>
+    </div>
+  </div>
+
   <!-- Scripts ES Modules Nativos (Sin dependencias ni Node.js) -->
-  <script type="module" src="/js/app.js?v=39"></script>
+  <script type="module" src="/js/app.js?v=40"></script>
 </body>
 </html>
 

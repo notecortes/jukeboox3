@@ -925,6 +925,9 @@ func ExtractEmbeddedCover(filePath string, maxBytes int) ([]byte, string) {
 	if strings.HasSuffix(ext, ".flac") {
 		return extractFLACEmbeddedCover(f, maxBytes)
 	}
+	if strings.HasSuffix(ext, ".m4a") || strings.HasSuffix(ext, ".alac") || strings.HasSuffix(ext, ".mp4") {
+		return extractMP4EmbeddedCover(f, maxBytes)
+	}
 	if strings.HasSuffix(ext, ".mp3") {
 		return extractID3EmbeddedCover(f, maxBytes)
 	}

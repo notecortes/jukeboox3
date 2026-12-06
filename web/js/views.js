@@ -8,6 +8,7 @@ import { state, subscribe, notifyListeners, updatePlayerState } from './state.js
 import { escapeHtml, sanitizeCoverURL, sanitizeThumbnailURL, sanitizeMediumCoverURL, sanitizeHTTPSRedirectURL, safeGetStorage, safeSetStorage } from './sanitize.js';
 import { formatTime, renderSleepTimerUI, showToast, parseDSPBands, formatEQPresetString, renderEQSliders, syncSettingsAudioControls } from './player.js';
 import { openNowPlaying } from './gestures.js';
+import { renderQRCodeSVG } from './qr.js';
 
 // debounce retrasa la ejecución de una función para no sobrecargar el hilo UI con entradas continuas.
 function debounce(fn, wait = 150) {
@@ -60,6 +61,8 @@ let cachedDiagnostics = null;
 let isLoadingLibrary = false;
 let pendingLibraryReload = null;
 let lastProgressiveFetchAt = 0;
+let activeAlbumsObserver = null;
+let artistsLoadPromise = null;
 
 // saveScrollPosition guarda el desplazamiento actual del contenedor principal bajo una clave de vista.
 function saveScrollPosition(key) {
@@ -194,8 +197,13 @@ export function initViews() {
       openArtistDetail(payload);
     } else if (event === 'navigate_back_detail') {
       navigateBackFromDetail();
+    } else if (event === 'tab_changed' && payload === 'mixes') {
+      ensureArtistsLoaded().catch(() => {});
     }
   });
+
+  initPartyGuestMode();
+  window.addEventListener('aurabox:pin-required', () => openAdminPinModal('unlock'));
 
   // Al volver a ser visible la pantalla, sincronizar salidas de audio
   document.addEventListener('visibilitychange', () => {
@@ -205,7 +213,25 @@ export function initViews() {
   });
 }
 
-// loadLibraryData descarga álbumes, artistas, recientes y temáticas offline desde la API Go sin solapamientos.
+// ensureArtistsLoaded descarga bajo demanda el catálogo de artistas la primera vez que se necesita (ahorra 460 KB en arranque).
+async function ensureArtistsLoaded(force = false) {
+  if (!force && Array.isArray(state.library.artists) && state.library.artists.length > 0) {
+    return state.library.artists;
+  }
+  if (artistsLoadPromise) return artistsLoadPromise;
+  artistsLoadPromise = api.getLibraryArtists()
+    .then((artists) => {
+      state.library.artists = artists || [];
+      populateSmartMixArtists();
+      return state.library.artists;
+    })
+    .finally(() => {
+      artistsLoadPromise = null;
+    });
+  return artistsLoadPromise;
+}
+
+// loadLibraryData descarga álbumes, recientes y temáticas offline desde la API Go (artistas bajo demanda) sin solapamientos.
 export async function loadLibraryData(options = {}) {
   const { skipRender = false } = options;
   if (isLoadingLibrary) {
@@ -215,22 +241,22 @@ export async function loadLibraryData(options = {}) {
   }
   isLoadingLibrary = true;
   try {
-    const [albums, artists, recent, themes] = await Promise.all([
+    const [albums, recent, themes] = await Promise.all([
       api.getLibraryAlbums(includeAllAlbums),
-      api.getLibraryArtists(),
       api.getLibraryRecent(30, recentMode),
       api.getSmartMixThemes().catch(() => [])
     ]);
     state.library.albums = albums || [];
-    state.library.artists = artists || [];
     state.library.recentTracks = recent || [];
     state.library.themes = themes || [];
     cachedGenresData = null;
+    if (state.ui.activeSubTab === 'artists' || state.ui.activeTab === 'mixes') {
+      await ensureArtistsLoaded(true).catch(() => {});
+    }
 
     if (!skipRender) {
       renderActiveSubTab();
     }
-    populateSmartMixArtists();
     populateSmartMixThemes();
   } catch (err) {
     console.error('[Views] Error al cargar biblioteca:', err);
@@ -707,6 +733,10 @@ function renderAlbumCardsChunked(container, albums, isList, initialBatchSize = 4
     }
   }
 
+  if (activeAlbumsObserver) {
+    activeAlbumsObserver.disconnect();
+    activeAlbumsObserver = null;
+  }
   let sentinel = null;
   let observer = null;
 
@@ -723,10 +753,12 @@ function renderAlbumCardsChunked(container, albums, isList, initialBatchSize = 4
       observer = new IntersectionObserver((entries) => {
         if (entries[0].isIntersecting) {
           observer.disconnect();
+          if (activeAlbumsObserver === observer) activeAlbumsObserver = null;
           appendBatch(BATCH_SIZE);
         }
       }, { rootMargin: '300px' });
       observer.observe(sentinel);
+      activeAlbumsObserver = observer;
     } else {
       setTimeout(() => appendBatch(BATCH_SIZE), 100);
     }
@@ -1287,8 +1319,14 @@ async function openGenreDetail(catType, catValue, label = '', options = {}) {
   }
 }
 
-// renderArtistsList dibuja el listado de artistas con filtro instantáneo y navegación a su discografía.
-function renderArtistsList(container, shouldRestoreScroll = false) {
+// renderArtistsList dibuja el listado de artistas cargándolos bajo demanda si aún no están en memoria.
+async function renderArtistsList(container, shouldRestoreScroll = false) {
+  if (!state.library.artists || state.library.artists.length === 0) {
+    container.innerHTML = '<div style="text-align:center; padding:40px; color:var(--text-muted);">Cargando artistas...</div>';
+    try {
+      await ensureArtistsLoaded();
+    } catch (_) {}
+  }
   const allArtists = (state.library.artists || []).filter(a => a && a.name);
   if (allArtists.length === 0) {
     container.innerHTML = '<div style="text-align:center; padding:40px; color:var(--text-muted);">No hay artistas registrados</div>';
@@ -1899,7 +1937,11 @@ function renderSearchResults(container, data) {
     list.className = 'tracks-list';
     data.tracks.forEach((track) => {
       const row = createTrackRow(track, () => {
-        api.addToQueue({ track_ids: [track.id], mode: 'play_now' });
+        if (isPartyGuestMode()) {
+          requestPartyTrack(track);
+        } else {
+          api.addToQueue({ track_ids: [track.id], mode: 'play_now' });
+        }
       });
       list.appendChild(row);
     });
@@ -2652,6 +2694,7 @@ function renderRadiosChunked(container, radios, viewContainer) {
         }
       }, { rootMargin: '300px' });
       observer.observe(sentinel);
+      activeAlbumsObserver = observer;
     } else {
       setTimeout(appendBatch, 100);
     }
@@ -4599,6 +4642,8 @@ function bindSettingsView() {
   // Renderizar inicialmente salidas de audio detectadas y sincronizar controles DSP
   renderAudioOutputs(true);
   syncSettingsAudioControls();
+  bindAdminPinAndPartyControls();
+  initSubsonicSettingsCard();
 
   // Botón para redetectar DAC USB y salidas ALSA en caliente sin reiniciar Docker
   const btnRefreshOutputs = document.getElementById('btnRefreshOutputs');
@@ -5447,4 +5492,233 @@ function openAlbumEditorModal(album, defaultGenre = '', backContext = null) {
   };
 
   modal.classList.add('active');
+}
+
+
+let partyGuestEnabled = false;
+
+// isPartyGuestMode indica si el navegador actual se abrió mediante el código QR de invitado (?party=1).
+function isPartyGuestMode() {
+  return partyGuestEnabled;
+}
+
+// requestPartyTrack añade una canción al final de la cola en Modo Fiesta mostrando la cuota restante.
+async function requestPartyTrack(track) {
+  if (!track || !track.id) return;
+  try {
+    const res = await api.partyAddTrack(track.id);
+    showToast(`🎉 Añadida a la cola: ${track.title} (quedan ${res.guest_remaining})`);
+    const quotaEl = document.getElementById('partyGuestQuotaText');
+    if (quotaEl) {
+      quotaEl.textContent = `Puedes buscar canciones y pedirlas sin cortar la música (quedan ${res.guest_remaining} peticiones).`;
+    }
+  } catch (err) {
+    showToast(err.message || 'No se pudo añadir la canción en Modo Fiesta');
+  }
+}
+
+// initPartyGuestMode detecta ?party=1 en la URL y activa la vista restringida para invitados de fiesta.
+async function initPartyGuestMode() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('party') !== '1') return;
+
+  partyGuestEnabled = true;
+  document.body.classList.add('party-guest');
+  const banner = document.getElementById('partyGuestBanner');
+  if (banner) banner.classList.remove('hidden');
+
+  try {
+    const st = await api.getPartyStatus();
+    const quotaEl = document.getElementById('partyGuestQuotaText');
+    if (quotaEl) {
+      quotaEl.textContent = st.enabled
+        ? `Busca canciones y pídelas en la cola (quedan ${st.guest_remaining} de ${st.max_tracks} cada ${st.window_minutes} min).`
+        : 'El anfitrión ha pausado temporalmente el Modo Fiesta.';
+    }
+  } catch (_) {}
+
+  document.getElementById('btnExitPartyGuest')?.addEventListener('click', () => {
+    const cleanUrl = window.location.pathname + window.location.hash;
+    window.location.href = cleanUrl;
+  });
+}
+
+// openAdminPinModal abre el modal para desbloquear la sesión de administrador o configurar un PIN.
+function openAdminPinModal(mode = 'config') {
+  const modal = document.getElementById('adminPinModal');
+  const form = document.getElementById('formAdminPin');
+  if (!modal || !form) return;
+
+  const titleEl = document.getElementById('adminPinModalTitle');
+  const descEl = document.getElementById('adminPinModeDesc');
+  const curGroup = document.getElementById('adminCurrentPinGroup');
+  const newGroup = document.getElementById('adminNewPinGroup');
+  const curInput = document.getElementById('inputCurrentAdminPin');
+  const newInput = document.getElementById('inputNewAdminPin');
+
+  curInput.value = '';
+  newInput.value = '';
+
+  if (mode === 'unlock') {
+    if (titleEl) titleEl.textContent = '🔓 Desbloquear Administrador';
+    if (descEl) descEl.textContent = 'Introduce el PIN de administrador para modificar ajustes protegidos.';
+    if (curGroup) curGroup.style.display = 'flex';
+    if (newGroup) newGroup.style.display = 'none';
+  } else {
+    if (titleEl) titleEl.textContent = '🔐 Configurar PIN de Administrador';
+    if (descEl) descEl.textContent = 'Protege ajustes del NAS, borrados, metadatos y tope de volumen. Déjalo vacío para desactivar.';
+    if (curGroup) curGroup.style.display = modal.dataset.pinEnabled === 'true' ? 'flex' : 'none';
+    if (newGroup) newGroup.style.display = 'flex';
+  }
+
+  const close = () => modal.classList.remove('active');
+  document.getElementById('btnCloseAdminPinModal').onclick = close;
+  document.getElementById('btnCancelAdminPin').onclick = close;
+  modal.onclick = (e) => {
+    if (e.target === modal) close();
+  };
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      if (mode === 'unlock') {
+        await api.loginAdmin(curInput.value);
+        showToast('Sesión de administrador desbloqueada');
+      } else {
+        await api.setAdminPIN(curInput.value, newInput.value);
+        showToast(newInput.value.trim() ? 'PIN de administrador guardado' : 'PIN de administrador desactivado');
+      }
+      close();
+      refreshAdminPinCard();
+    } catch (err) {
+      showToast(`Error de autenticación: ${err.message}`);
+    }
+  };
+
+  modal.classList.add('active');
+  setTimeout(() => (mode === 'unlock' ? curInput : newInput).focus(), 50);
+}
+
+// refreshAdminPinCard actualiza el estado visual del PIN de administrador en Ajustes.
+async function refreshAdminPinCard() {
+  try {
+    const st = await api.getAuthStatus();
+    const modal = document.getElementById('adminPinModal');
+    const textEl = document.getElementById('adminPinStatusText');
+    const badgeEl = document.getElementById('adminPinBadge');
+    const lockBtn = document.getElementById('btnLockAdminSession');
+
+    if (modal) modal.dataset.pinEnabled = st.pin_enabled ? 'true' : 'false';
+    if (badgeEl) {
+      badgeEl.textContent = !st.pin_enabled ? 'Libre' : (st.unlocked ? 'Desbloqueado' : 'Bloqueado');
+    }
+    if (textEl) {
+      textEl.textContent = !st.pin_enabled
+        ? 'Sin PIN configurado (cualquier dispositivo en el Wi-Fi puede editar ajustes).'
+        : (st.unlocked ? 'PIN activo — sesión actual autorizada.' : 'PIN activo — introduce el PIN para cambios críticos.');
+    }
+    if (lockBtn) {
+      lockBtn.classList.toggle('hidden', !st.pin_enabled || !st.unlocked);
+    }
+  } catch (_) {}
+}
+
+// bindAdminPinAndPartyControls conecta los controles de PIN, Modo Fiesta y generador QR en Ajustes.
+function bindAdminPinAndPartyControls() {
+  refreshAdminPinCard();
+
+  document.getElementById('btnOpenAdminPinModal')?.addEventListener('click', () => openAdminPinModal('config'));
+  document.getElementById('btnLockAdminSession')?.addEventListener('click', async () => {
+    await api.logoutAdmin().catch(() => {});
+    refreshAdminPinCard();
+    showToast('Sesión de administrador bloqueada');
+  });
+
+  const chkParty = document.getElementById('settingPartyEnabled');
+  const selLimit = document.getElementById('settingPartyLimit');
+  const getPartyURL = () => `${window.location.origin}/?party=1`;
+
+  const syncPartyUI = async () => {
+    try {
+      const st = await api.getPartyStatus();
+      if (chkParty) chkParty.checked = Boolean(st.enabled);
+      if (selLimit && st.max_tracks) selLimit.value = String(st.max_tracks);
+    } catch (_) {}
+  };
+  syncPartyUI();
+
+  const saveParty = async () => {
+    const enabled = Boolean(chkParty?.checked);
+    const limit = parseInt(selLimit?.value || '3', 10) || 3;
+    try {
+      await api.setPartyConfig(enabled, limit, 15);
+      showToast(enabled ? '🎉 Modo Fiesta activado' : 'Modo Fiesta desactivado');
+    } catch (err) {
+      showToast(`No se pudo actualizar Modo Fiesta: ${err.message}`);
+      syncPartyUI();
+    }
+  };
+  chkParty?.addEventListener('change', saveParty);
+  selLimit?.addEventListener('change', saveParty);
+
+  const copyPartyLink = async () => {
+    const url = getPartyURL();
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast('Enlace de fiesta copiado al portapapeles');
+    } catch (_) {
+      showToast(url);
+    }
+  };
+
+  document.getElementById('btnCopyPartyURL')?.addEventListener('click', copyPartyLink);
+  document.getElementById('btnCopyPartyQrModal')?.addEventListener('click', copyPartyLink);
+
+  document.getElementById('btnShowPartyQR')?.addEventListener('click', () => {
+    const modal = document.getElementById('partyQrModal');
+    const svgBox = document.getElementById('partyQrSvgBox');
+    const urlText = document.getElementById('partyQrUrlText');
+    if (!modal || !svgBox) return;
+
+    const url = getPartyURL();
+    svgBox.innerHTML = renderQRCodeSVG(url, 220);
+    if (urlText) urlText.textContent = url;
+
+    const close = () => modal.classList.remove('active');
+    document.getElementById('btnClosePartyQrModal').onclick = close;
+    modal.onclick = (e) => {
+      if (e.target === modal) close();
+    };
+    modal.classList.add('active');
+  });
+}
+
+// initSubsonicSettingsCard carga la URL y credenciales de Android Auto / OpenSubsonic en Ajustes.
+async function initSubsonicSettingsCard() {
+  const urlEl = document.getElementById('subsonicServerURL');
+  const userEl = document.getElementById('subsonicUserInput');
+  const passEl = document.getElementById('subsonicPassInput');
+  const hintEl = document.getElementById('subsonicPassHint');
+  const badgeEl = document.getElementById('subsonicStatusBadge');
+  if (urlEl) urlEl.textContent = window.location.origin;
+
+  try {
+    const st = await api.getSubsonicStatus();
+    if (userEl && st.username) userEl.value = st.username;
+    if (hintEl) hintEl.textContent = st.has_password ? 'Contraseña configurada' : 'Sin contraseña aún';
+    if (badgeEl) badgeEl.textContent = st.enabled ? 'Activo' : 'Desactivado';
+  } catch (_) {}
+
+  document.getElementById('btnSaveSubsonicConfig')?.addEventListener('click', async () => {
+    const u = (userEl?.value || '').trim() || 'aurabox';
+    const p = passEl?.value || '';
+    try {
+      const res = await api.setSubsonicConfig(u, p, true);
+      if (passEl) passEl.value = '';
+      if (hintEl) hintEl.textContent = res.has_password ? 'Contraseña guardada' : 'Sin contraseña';
+      showToast('Acceso Android Auto / OpenSubsonic guardado');
+    } catch (err) {
+      showToast(`Error guardando acceso: ${err.message}`);
+    }
+  });
 }

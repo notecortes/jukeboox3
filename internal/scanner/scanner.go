@@ -5,6 +5,9 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"fmt"
+	"image"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"log"
 	"os"
@@ -977,6 +980,77 @@ func isSupportedImageMagic(header []byte) bool {
 	return false
 }
 
+// resizeCoverImageIfOversized reduce imágenes locales > 450 KB a un máximo de 1000 px JPEG q86 para proteger la microSD.
+func resizeCoverImageIfOversized(srcPath, dstPath string, fileSize int64) bool {
+	if fileSize <= 450<<10 {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(srcPath))
+	if ext != ".jpg" && ext != ".jpeg" && ext != ".png" {
+		return false
+	}
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 8000 || cfg.Height > 8000 || int64(cfg.Width)*int64(cfg.Height) > 36_000_000 {
+		return false
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return false
+	}
+	// Redimensionado bilineal simple a máximo 1000 px
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	targetImg := img
+	if w > 1000 || h > 1000 {
+		nw, nh := 1000, 1000
+		if w >= h {
+			nh = int(float64(h) * 1000.0 / float64(w))
+		} else {
+			nw = int(float64(w) * 1000.0 / float64(h))
+		}
+		if nw < 1 {
+			nw = 1
+		}
+		if nh < 1 {
+			nh = 1
+		}
+		dstRect := image.NewRGBA(image.Rect(0, 0, nw, nh))
+		for y := 0; y < nh; y++ {
+			sy := b.Min.Y + (y*h)/nh
+			for x := 0; x < nw; x++ {
+				sx := b.Min.X + (x*w)/nw
+				dstRect.Set(x, y, img.At(sx, sy))
+			}
+		}
+		targetImg = dstRect
+	}
+
+	tmpDst := dstPath + ".tmp"
+	out, err := os.OpenFile(tmpDst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return false
+	}
+	if err := jpeg.Encode(out, targetImg, &jpeg.Options{Quality: 86}); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpDst)
+		return false
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmpDst)
+		return false
+	}
+	return os.Rename(tmpDst, dstPath) == nil
+}
+
 // copyFile copia de forma segura y acotada una carátula física validando su cabecera hacia la caché estática de AuraBox.
 func copyFile(src, dst string) error {
 	info, err := os.Lstat(src)
@@ -985,6 +1059,9 @@ func copyFile(src, dst string) error {
 	}
 	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxCoverFileBytes {
 		return fmt.Errorf("carátula inválida o fuera de tamaño permitido")
+	}
+	if resizeCoverImageIfOversized(src, dst, info.Size()) {
+		return nil
 	}
 
 	in, err := os.Open(src)

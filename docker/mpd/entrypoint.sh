@@ -330,11 +330,12 @@ EOF
         else
             cat << EOF >> "$CONF_OUT"
 audio_output {
-    type        "alsa"
-    name        "${DISPLAY_NAME}"
-    device      "${ALSA_DEV}"
-    mixer_type  "software"
-    enabled     "${OUT_ENABLED}"
+    type           "alsa"
+    name           "${DISPLAY_NAME}"
+    device         "${ALSA_DEV}"
+    mixer_type     "software"
+    close_on_pause "yes"
+    enabled        "${OUT_ENABLED}"
 }
 
 EOF
@@ -357,6 +358,14 @@ EOF
     fi
 
     cat << EOF >> "$CONF_OUT"
+audio_output {
+    type            "fifo"
+    name            "Multiroom Snapcast (FIFO)"
+    path            "/run/mpd/snapfifo"
+    format          "48000:16:2"
+    enabled         "yes"
+}
+
 audio_output {
     type            "httpd"
     name            "Transmisión Web HTTP (Hi-Fi Stream)"

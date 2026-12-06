@@ -215,14 +215,17 @@ func (d *DB) GetListeningStats(days int) (*LibraryStats, error) {
 	return stats, nil
 }
 
-// UpdateAlbumMetadata actualiza título, artista, año y género de un álbum en SQLite sin modificar archivos en NAS de solo lectura.
-func (d *DB) UpdateAlbumMetadata(albumID int64, newTitle, newArtist, newGenre string, newYear int) error {
+// UpdateAlbumMetadata actualiza título, artista, año y género de un álbum en SQLite sin colisionar con homónimos ni perder ediciones al re-escanear.
+func (d *DB) UpdateAlbumMetadata(albumID int64, newTitle, newArtist, newGenre string, newYear int, clearYear ...bool) error {
 	if albumID <= 0 {
 		return fmt.Errorf("id de álbum inválido")
 	}
 
-	var oldAlbum, oldAlbumArtist string
-	err := d.reader().QueryRow(`SELECT album, COALESCE(album_artist, '') FROM tracks WHERE id = ?`, albumID).Scan(&oldAlbum, &oldAlbumArtist)
+	var oldAlbum, oldAlbumArtist, oldTrackArtist string
+	err := d.reader().QueryRow(`
+		SELECT album, COALESCE(album_artist, ''), COALESCE(artist, '')
+		FROM tracks WHERE id = ?
+	`, albumID).Scan(&oldAlbum, &oldAlbumArtist, &oldTrackArtist)
 	if err != nil || strings.TrimSpace(oldAlbum) == "" {
 		return fmt.Errorf("álbum no encontrado")
 	}
@@ -236,6 +239,24 @@ func (d *DB) UpdateAlbumMetadata(albumID int64, newTitle, newArtist, newGenre st
 	if newYear < 0 || newYear > 2100 {
 		return fmt.Errorf("año fuera de rango válido")
 	}
+	shouldClearYear := len(clearYear) > 0 && clearYear[0]
+
+	artistKey := strings.TrimSpace(oldAlbumArtist)
+	if artistKey == "" {
+		artistKey = strings.TrimSpace(oldTrackArtist)
+	}
+
+	// Detectar si el álbum es un recopilatorio (múltiples artistas por pista) para no sobreescribir los artistas individuales
+	var distinctArtists int
+	_ = d.reader().QueryRow(`
+		SELECT COUNT(DISTINCT LOWER(TRIM(artist)))
+		FROM tracks
+		WHERE album = ? COLLATE NOCASE
+		  AND (? = '' OR TRIM(COALESCE(NULLIF(TRIM(album_artist), ''), artist)) = ? COLLATE NOCASE)
+	`, oldAlbum, artistKey, artistKey).Scan(&distinctArtists)
+	isCompilation := distinctArtists > 1 ||
+		strings.EqualFold(artistKey, "Various Artists") ||
+		strings.EqualFold(artistKey, "Varios Artistas")
 
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
@@ -246,26 +267,61 @@ func (d *DB) UpdateAlbumMetadata(albumID int64, newTitle, newArtist, newGenre st
 	}
 	defer tx.Rollback()
 
+	yearUpdate := "CASE WHEN ? > 0 THEN ? ELSE year END"
+	if shouldClearYear && newYear == 0 {
+		yearUpdate = "CASE WHEN ? >= 0 THEN 0 ELSE year END"
+	}
+
+	artistUpdate := "CASE WHEN ? != '' THEN ? ELSE artist END"
+	if isCompilation {
+		artistUpdate = "artist"
+	}
+
 	if strings.TrimSpace(oldAlbumArtist) != "" {
-		_, err = tx.Exec(`
+		query := fmt.Sprintf(`
 			UPDATE tracks
 			SET album = ?,
-			    artist = CASE WHEN ? != '' THEN ? ELSE artist END,
+			    artist = %s,
 			    album_artist = CASE WHEN ? != '' THEN ? ELSE album_artist END,
 			    genre = CASE WHEN ? != '' THEN ? ELSE genre END,
-			    year = CASE WHEN ? > 0 THEN ? ELSE year END
-			WHERE album = ? COLLATE NOCASE AND TRIM(COALESCE(album_artist, '')) = ? COLLATE NOCASE
-		`, cleanTitle, cleanArtist, cleanArtist, cleanArtist, cleanArtist, cleanGenre, cleanGenre, newYear, newYear, oldAlbum, strings.TrimSpace(oldAlbumArtist))
-	} else {
-		_, err = tx.Exec(`
-			UPDATE tracks
-			SET album = ?,
-			    artist = CASE WHEN ? != '' THEN ? ELSE artist END,
-			    album_artist = CASE WHEN ? != '' THEN ? ELSE album_artist END,
-			    genre = CASE WHEN ? != '' THEN ? ELSE genre END,
-			    year = CASE WHEN ? > 0 THEN ? ELSE year END
+			    year = %s,
+			    user_edited = 1
 			WHERE album = ? COLLATE NOCASE
-		`, cleanTitle, cleanArtist, cleanArtist, cleanArtist, cleanArtist, cleanGenre, cleanGenre, newYear, newYear, oldAlbum)
+			  AND TRIM(COALESCE(album_artist, '')) = ? COLLATE NOCASE
+		`, artistUpdate, yearUpdate)
+		args := []interface{}{cleanTitle}
+		if !isCompilation {
+			args = append(args, cleanArtist, cleanArtist)
+		}
+		args = append(args, cleanArtist, cleanArtist, cleanGenre, cleanGenre, newYear)
+		if !(shouldClearYear && newYear == 0) {
+			args = append(args, newYear)
+		}
+		args = append(args, oldAlbum, strings.TrimSpace(oldAlbumArtist))
+		_, err = tx.Exec(query, args...)
+	} else {
+		query := fmt.Sprintf(`
+			UPDATE tracks
+			SET album = ?,
+			    artist = %s,
+			    album_artist = CASE WHEN ? != '' THEN ? ELSE album_artist END,
+			    genre = CASE WHEN ? != '' THEN ? ELSE genre END,
+			    year = %s,
+			    user_edited = 1
+			WHERE album = ? COLLATE NOCASE
+			  AND TRIM(COALESCE(album_artist, '')) = ''
+			  AND (? = '' OR TRIM(artist) = ? COLLATE NOCASE)
+		`, artistUpdate, yearUpdate)
+		args := []interface{}{cleanTitle}
+		if !isCompilation {
+			args = append(args, cleanArtist, cleanArtist)
+		}
+		args = append(args, cleanArtist, cleanArtist, cleanGenre, cleanGenre, newYear)
+		if !(shouldClearYear && newYear == 0) {
+			args = append(args, newYear)
+		}
+		args = append(args, oldAlbum, artistKey, artistKey)
+		_, err = tx.Exec(query, args...)
 	}
 	if err != nil {
 		return err
@@ -276,13 +332,76 @@ func (d *DB) UpdateAlbumMetadata(albumID int64, newTitle, newArtist, newGenre st
 		SET title = ?,
 		    artist = CASE WHEN ? != '' THEN ? ELSE artist END,
 		    genre = CASE WHEN ? != '' THEN ? ELSE genre END,
-		    year = CASE WHEN ? > 0 THEN ? ELSE year END
+		    year = CASE WHEN ? = 0 AND ? = 1 THEN 0 WHEN ? > 0 THEN ? ELSE year END
 		WHERE title = ? COLLATE NOCASE
-	`, cleanTitle, cleanArtist, cleanArtist, cleanGenre, cleanGenre, newYear, newYear, oldAlbum)
+		  AND (? = '' OR artist = ? COLLATE NOCASE)
+	`, cleanTitle, cleanArtist, cleanArtist, cleanGenre, cleanGenre, newYear, boolToInt(shouldClearYear), newYear, newYear, oldAlbum, artistKey, artistKey)
 
 	if cleanArtist != "" {
 		_, _ = tx.Exec(`INSERT OR IGNORE INTO artists (name, genre) VALUES (?, ?)`, cleanArtist, cleanGenre)
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.BumpLibraryVersion()
+	return nil
+}
+
+// UpdateAlbumCoverByID actualiza la carátula solo del álbum identificado por ID (evitando colisión con homónimos) y devuelve la carátula previa.
+func (d *DB) UpdateAlbumCoverByID(albumID int64, coverURL string) (string, error) {
+	cleanCover := strings.TrimSpace(coverURL)
+	if albumID <= 0 || cleanCover == "" {
+		return "", fmt.Errorf("albumID y coverURL válidos requeridos")
+	}
+
+	var oldAlbum, oldAlbumArtist, oldTrackArtist, prevCover string
+	err := d.reader().QueryRow(`
+		SELECT album, COALESCE(album_artist, ''), COALESCE(artist, ''), COALESCE(cover_url, '')
+		FROM tracks WHERE id = ?
+	`, albumID).Scan(&oldAlbum, &oldAlbumArtist, &oldTrackArtist, &prevCover)
+	if err != nil || strings.TrimSpace(oldAlbum) == "" {
+		return "", fmt.Errorf("álbum no encontrado")
+	}
+
+	artistKey := strings.TrimSpace(oldAlbumArtist)
+	if artistKey == "" {
+		artistKey = strings.TrimSpace(oldTrackArtist)
+	}
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	if strings.TrimSpace(oldAlbumArtist) != "" {
+		_, err = d.conn.Exec(`
+			UPDATE tracks SET cover_url = ?, user_edited = 1
+			WHERE album = ? COLLATE NOCASE AND TRIM(COALESCE(album_artist, '')) = ? COLLATE NOCASE
+		`, cleanCover, oldAlbum, strings.TrimSpace(oldAlbumArtist))
+	} else {
+		_, err = d.conn.Exec(`
+			UPDATE tracks SET cover_url = ?, user_edited = 1
+			WHERE album = ? COLLATE NOCASE
+			  AND TRIM(COALESCE(album_artist, '')) = ''
+			  AND (? = '' OR TRIM(artist) = ? COLLATE NOCASE)
+		`, cleanCover, oldAlbum, artistKey, artistKey)
+	}
+	if err != nil {
+		return "", err
+	}
+
+	_, _ = d.conn.Exec(`
+		UPDATE albums SET cover_url = ?
+		WHERE title = ? COLLATE NOCASE AND (? = '' OR artist = ? COLLATE NOCASE)
+	`, cleanCover, oldAlbum, artistKey, artistKey)
+
+	d.BumpLibraryVersion()
+	return prevCover, nil
+}
+
+// boolToInt convierte un booleano en 1 o 0 para consultas SQLite.
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }

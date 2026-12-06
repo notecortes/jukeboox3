@@ -53,10 +53,127 @@ func readOggOrOpusTags(r io.ReadSeeker, fileSize int64) *RawMetadata {
 		parseVorbisComments(data[commentStart:], meta)
 	}
 
-	if meta.Bitrate > 0 && fileSize > 0 {
+	if meta.Duration == 0 && fileSize > 32 && meta.SampleRate > 0 {
+		if dur := estimateOggGranuleDuration(r, fileSize, meta.SampleRate); dur > 0 {
+			meta.Duration = dur
+		}
+	}
+	if meta.Duration > 0 && fileSize > 0 && meta.Bitrate == 0 {
+		meta.Bitrate = int((float64(fileSize) * 8.0 / meta.Duration) / 1000.0)
+	} else if meta.Bitrate > 0 && fileSize > 0 && meta.Duration == 0 {
 		meta.Duration = float64(fileSize*8) / float64(meta.Bitrate*1000)
 	}
 	return meta
+}
+
+// estimateOggGranuleDuration lee el último encabezado OggS del archivo para calcular la duración exacta en Opus/Ogg VBR.
+func estimateOggGranuleDuration(r io.ReadSeeker, fileSize int64, sampleRate int) float64 {
+	if sampleRate <= 0 || fileSize <= 32 {
+		return 0
+	}
+	tailSize := int64(65536)
+	if fileSize < tailSize {
+		tailSize = fileSize
+	}
+	if _, err := r.Seek(fileSize-tailSize, io.SeekStart); err != nil {
+		return 0
+	}
+	tail := make([]byte, tailSize)
+	n, err := io.ReadFull(r, tail)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		return 0
+	}
+	tail = tail[:n]
+	idx := bytes.LastIndex(tail, []byte("OggS"))
+	if idx < 0 || idx+14 > len(tail) {
+		return 0
+	}
+	granule := binary.LittleEndian.Uint64(tail[idx+6 : idx+14])
+	if granule == 0 || granule == ^uint64(0) {
+		return 0
+	}
+	return float64(granule) / float64(sampleRate)
+}
+
+// extractMP4EmbeddedCover extrae la carátula incrustada (átomo covr) de archivos MP4/M4A/ALAC validando cabecera mágica.
+func extractMP4EmbeddedCover(r io.ReadSeeker, maxBytes int) ([]byte, string) {
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxEmbeddedCoverBytes
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return nil, ""
+	}
+	var imgData []byte
+	var imgExt string
+	walkMP4Cover(r, 0, 256*1024*1024, 0, maxBytes, &imgData, &imgExt)
+	return imgData, imgExt
+}
+
+// walkMP4Cover recorre átomos MP4 hasta encontrar el átomo covr/data sin leer mdat en memoria.
+func walkMP4Cover(r io.ReadSeeker, start, end int64, depth, maxBytes int, outData *[]byte, outExt *string) {
+	if depth > 6 || start >= end || len(*outData) > 0 {
+		return
+	}
+	pos := start
+	hdr := make([]byte, 8)
+	for pos+8 <= end && len(*outData) == 0 {
+		if _, err := r.Seek(pos, io.SeekStart); err != nil {
+			return
+		}
+		if _, err := io.ReadFull(r, hdr); err != nil {
+			return
+		}
+		size := int64(binary.BigEndian.Uint32(hdr[0:4]))
+		atomType := string(hdr[4:8])
+		headerSize := int64(8)
+		if size == 1 {
+			if pos+16 > end {
+				return
+			}
+			ext := make([]byte, 8)
+			if _, err := io.ReadFull(r, ext); err != nil {
+				return
+			}
+			size = int64(binary.BigEndian.Uint64(ext))
+			headerSize = 16
+		} else if size == 0 {
+			size = end - pos
+		}
+		if size < headerSize || pos+size > end {
+			return
+		}
+		payloadStart := pos + headerSize
+		payloadEnd := pos + size
+
+		switch atomType {
+		case "moov", "udta", "ilst":
+			walkMP4Cover(r, payloadStart, payloadEnd, depth+1, maxBytes, outData, outExt)
+		case "meta":
+			if payloadStart+4 < payloadEnd {
+				walkMP4Cover(r, payloadStart+4, payloadEnd, depth+1, maxBytes, outData, outExt)
+			}
+		case "covr":
+			length := payloadEnd - payloadStart
+			if length > 16 && length <= int64(maxBytes)+32 {
+				buf := make([]byte, length)
+				if _, err := r.Seek(payloadStart, io.SeekStart); err == nil {
+					if _, err := io.ReadFull(r, buf); err == nil {
+						if idx := bytes.Index(buf, []byte("data")); idx >= 0 && idx+12 < len(buf) {
+							raw := buf[idx+12:]
+							if len(raw) <= maxBytes {
+								if ext, ok := detectEmbeddedImageExt(raw); ok && ext != "" {
+									*outData = raw
+									*outExt = ext
+									return
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		pos = payloadEnd
+	}
 }
 
 // readMP4Tags lee átomos MP4/M4A/ALAC (moov/mvhd para duración y moov/udta/meta/ilst para título, artista, álbum y año).

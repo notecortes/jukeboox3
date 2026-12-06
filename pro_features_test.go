@@ -333,3 +333,149 @@ func TestSecurityCSRFSeekAndCoversHD(t *testing.T) {
 		t.Fatalf("cabeceras de seguridad faltantes en buildAlexaMux: %+v", recAlexa.Header())
 	}
 }
+
+
+// TestAdminPINPartyModeAndAlbumHomonyms valida PIN Admin, Modo Fiesta anti-caos, ETag 304 y no colisión de álbumes homónimos.
+func TestAdminPINPartyModeAndAlbumHomonyms(t *testing.T) {
+	tmpDir := t.TempDir()
+	database, err := db.InitDB(filepath.Join(tmpDir, "party_pin.db"))
+	if err != nil {
+		t.Fatalf("InitDB falló: %v", err)
+	}
+	defer database.Close()
+
+	// Crear dos álbumes homónimos "Greatest Hits" de distintos artistas
+	trA := &db.Track{
+		Path:        "local/queen/gh.flac",
+		Filename:    "gh.flac",
+		Title:       "Another One Bites the Dust",
+		Artist:      "Queen",
+		Album:       "Greatest Hits",
+		AlbumArtist: "Queen",
+		Year:        1981,
+		Format:      "FLAC",
+		Source:      "local",
+	}
+	trB := &db.Track{
+		Path:        "local/elton/gh.flac",
+		Filename:    "gh.flac",
+		Title:       "Rocket Man",
+		Artist:      "Elton John",
+		Album:       "Greatest Hits",
+		AlbumArtist: "Elton John",
+		Year:        1974,
+		Format:      "FLAC",
+		Source:      "local",
+	}
+	_ = database.UpsertTrack(trA)
+	_ = database.UpsertTrack(trB)
+	savedA, _ := database.GetTrackByPath(trA.Path)
+	savedB, _ := database.GetTrackByPath(trB.Path)
+
+	// Editar solo el de Queen y verificar que el de Elton John permanece intacto
+	if err := database.UpdateAlbumMetadata(savedA.ID, "Greatest Hits (Queen)", "Queen", "Rock", 1981); err != nil {
+		t.Fatalf("UpdateAlbumMetadata falló: %v", err)
+	}
+	afterB, _ := database.GetTrackByPath(trB.Path)
+	if afterB.Album != "Greatest Hits" || afterB.Artist != "Elton John" {
+		t.Fatalf("colisión con álbum homónimo: %+v", afterB)
+	}
+
+	// Verificar que UpsertTrack (re-escaneo) no sobreescribe la edición manual del usuario
+	_ = database.UpsertTrack(trA)
+	afterA, _ := database.GetTrackByPath(trA.Path)
+	if afterA.Album != "Greatest Hits (Queen)" {
+		t.Fatalf("UpsertTrack sobreescribió edición manual: %+v", afterA)
+	}
+
+	hub := events.NewHub()
+	player := mpd.NewClient(filepath.Join(tmpDir, "missing.sock"), "127.0.0.1", "0", hub, database)
+	srv := &Server{
+		database:    database,
+		eventsHub:   hub,
+		player:      player,
+		coversDir:   filepath.Join(tmpDir, "covers"),
+		thumbSem:    make(chan struct{}, 2),
+		thumbFlight: make(map[string]chan struct{}),
+	}
+	srv.initAdminAuth()
+	srv.initPartyMode()
+
+	mux := http.NewServeMux()
+	srv.registerRoutes(mux)
+
+	// 1. ETag en /api/library/albums devuelve 304 Not Modified en segunda petición
+	reqAlb1 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4080/api/library/albums?include_all=true", nil)
+	recAlb1 := httptest.NewRecorder()
+	mux.ServeHTTP(recAlb1, reqAlb1)
+	etag := recAlb1.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("esperaba ETag en /api/library/albums")
+	}
+	reqAlb2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4080/api/library/albums?include_all=true", nil)
+	reqAlb2.Header.Set("If-None-Match", etag)
+	recAlb2 := httptest.NewRecorder()
+	mux.ServeHTTP(recAlb2, reqAlb2)
+	if recAlb2.Code != http.StatusNotModified {
+		t.Fatalf("esperaba 304 Not Modified con ETag coincidente, obtenido %d", recAlb2.Code)
+	}
+
+	// 2. Configurar PIN Admin y verificar bloqueo 401 sin cookie y desbloqueo con cookie
+	reqSetPIN := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4080/api/auth/pin", bytes.NewBufferString(`{"new_pin":"4321"}`))
+	recSetPIN := httptest.NewRecorder()
+	mux.ServeHTTP(recSetPIN, reqSetPIN)
+	if recSetPIN.Code != http.StatusOK {
+		t.Fatalf("set PIN falló: %d %s", recSetPIN.Code, recSetPIN.Body.String())
+	}
+
+	reqUnauth := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4080/api/party/config", bytes.NewBufferString(`{"enabled":true,"max_tracks":1,"window_minutes":15}`))
+	recUnauth := httptest.NewRecorder()
+	mux.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("esperaba 401 sin cookie admin, obtenido %d", recUnauth.Code)
+	}
+
+	reqLogin := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4080/api/auth/login", bytes.NewBufferString(`{"pin":"4321"}`))
+	recLogin := httptest.NewRecorder()
+	mux.ServeHTTP(recLogin, reqLogin)
+	if recLogin.Code != http.StatusOK || len(recLogin.Result().Cookies()) == 0 {
+		t.Fatalf("login admin falló: %d", recLogin.Code)
+	}
+	adminCookie := recLogin.Result().Cookies()[0]
+
+	reqPartyCfg := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4080/api/party/config", bytes.NewBufferString(`{"enabled":true,"max_tracks":1,"window_minutes":15}`))
+	reqPartyCfg.AddCookie(adminCookie)
+	recPartyCfg := httptest.NewRecorder()
+	mux.ServeHTTP(recPartyCfg, reqPartyCfg)
+	if recPartyCfg.Code != http.StatusOK {
+		t.Fatalf("party config con cookie falló: %d", recPartyCfg.Code)
+	}
+
+	// 3. Invitado añade 1 canción OK y la 2ª supera límite (429)
+	reqAdd1 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4080/api/party/add", bytes.NewBufferString(`{"track_id":`+strconvFormatInt64(savedB.ID)+`}`))
+	reqAdd1.RemoteAddr = "192.168.1.55:12345"
+	recAdd1 := httptest.NewRecorder()
+	mux.ServeHTTP(recAdd1, reqAdd1)
+	if recAdd1.Code != http.StatusOK {
+		t.Fatalf("esperaba 200 en 1ª petición fiesta, obtenido %d (%s)", recAdd1.Code, recAdd1.Body.String())
+	}
+
+	reqAdd2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4080/api/party/add", bytes.NewBufferString(`{"track_id":`+strconvFormatInt64(savedA.ID)+`}`))
+	reqAdd2.RemoteAddr = "192.168.1.55:12346"
+	recAdd2 := httptest.NewRecorder()
+	mux.ServeHTTP(recAdd2, reqAdd2)
+	if recAdd2.Code != http.StatusTooManyRequests {
+		t.Fatalf("esperaba 429 al superar cuota fiesta, obtenido %d", recAdd2.Code)
+	}
+}
+
+func strconvFormatInt64(v int64) string {
+	var b [20]byte
+	i := len(b)
+	for v > 0 {
+		i--
+		b[i] = byte('0' + v%10)
+		v /= 10
+	}
+	return string(b[i:])
+}

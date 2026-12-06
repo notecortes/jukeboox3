@@ -395,13 +395,8 @@ function initHistoryHandling() {
   window.addEventListener('popstate', (e) => {
     // Si Now Playing está abierto, cerrarlo en lugar de salir
     if (state.ui.isNowPlayingOpen) {
-      const modal = document.getElementById('nowPlayingModal');
-      if (modal) {
-        modal.classList.remove('open');
-        state.ui.isNowPlayingOpen = false;
-        notifyListeners('now_playing_toggled', false);
-        return;
-      }
+      closeNowPlaying(true);
+      return;
     }
 
     // Si hay una vista de detalle abierta (álbum o artista), volver a la lista anterior preservando scroll

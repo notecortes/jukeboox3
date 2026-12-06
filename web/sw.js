@@ -2,7 +2,7 @@
 // AuraBox Service Worker - PWA Caching & Offline Recovery
 // =====================================================================
 
-const CACHE_NAME = 'aurabox-v39';
+const CACHE_NAME = 'aurabox-v40';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
@@ -20,6 +20,7 @@ const STATIC_ASSETS = [
   '/js/lyrics.js',
   '/js/views.js',
   '/js/visualizer.js',
+  '/js/qr.js',
   '/assets/default-cover.svg',
   '/assets/icon-192.png',
   '/assets/icon-512.png'

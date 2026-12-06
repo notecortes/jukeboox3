@@ -229,8 +229,10 @@ export function renderQueueList() {
       removeQueueItemWithAnimation(item, index);
     });
 
-    // Tap en el elemento para saltar a la posición exacta de la cola sin duplicar pistas
-    item.addEventListener('click', () => {
+    // Tap en el elemento para saltar a la posición exacta de la cola sin disparar reproducción tras arrastrar
+    item.addEventListener('click', (e) => {
+      if (e.target.closest('.queue-drag-handle')) return;
+      if (Date.now() < (Number(elOrContainerSuppress(container)) || 0)) return;
       container.querySelectorAll('.queue-item.active').forEach((el) => el.classList.remove('active'));
       item.classList.add('active');
       api.playQueueIndex(index)
@@ -247,6 +249,11 @@ export function renderQueueList() {
 
     container.appendChild(item);
   });
+}
+
+// elOrContainerSuppress devuelve la marca de tiempo hasta la cual se ignoran clics accidentales tras arrastrar.
+function elOrContainerSuppress(container) {
+  return container?.dataset?.suppressClickUntil || '0';
 }
 
 // attachQueueTouchGestures implementa deslizamiento lateral para borrar y reordenamiento táctil/ratón Drag & Drop.
@@ -296,6 +303,7 @@ function attachQueueTouchGestures(el, index) {
         handle.removeEventListener('pointermove', onMove);
         handle.removeEventListener('pointerup', onUp);
         handle.removeEventListener('pointercancel', onUp);
+        container.dataset.suppressClickUntil = String(Date.now() + 350);
         if (targetIndex !== index && targetIndex >= 0) {
           api.moveInQueue(index, targetIndex)
             .then(() => showToast('Orden de cola actualizado'))

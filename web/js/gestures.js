@@ -113,12 +113,17 @@ export function openNowPlaying() {
   }
 }
 
-// closeNowPlaying oculta el modal Now Playing y devuelve el foco a la vista anterior.
-export function closeNowPlaying() {
+// closeNowPlaying oculta el modal Now Playing y limpia la entrada #now-playing del historial sin salir de la app.
+export function closeNowPlaying(fromPopState = false) {
   const modal = document.getElementById('nowPlayingModal');
   if (modal) {
     modal.classList.remove('open');
     state.ui.isNowPlayingOpen = false;
+    if (!fromPopState && window.location.hash === '#now-playing' && window.history?.replaceState) {
+      try {
+        window.history.replaceState({ tab: state.ui.activeTab }, '', `#${state.ui.activeTab || 'library'}`);
+      } catch (_) {}
+    }
     notifyListeners('now_playing_toggled', false);
   }
 }

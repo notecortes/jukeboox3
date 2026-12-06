@@ -148,7 +148,7 @@ func (s *Server) handleUpdateAlbumMetadata(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if err := s.database.UpdateAlbumMetadata(albumID, req.Title, req.Artist, req.Genre, req.Year); err != nil {
+	if err := s.database.UpdateAlbumMetadata(albumID, req.Title, req.Artist, req.Genre, req.Year, req.Year == 0); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -239,9 +239,20 @@ func (s *Server) handleUploadAlbumCover(w http.ResponseWriter, r *http.Request) 
 	_ = os.Remove(filepath.Join(s.coversDir, "hd", filename))
 
 	coverURL := "/api/covers/" + filename
-	if err := s.database.UpdateAlbumCover(album.Title, coverURL); err != nil {
+	prevCover, err := s.database.UpdateAlbumCoverByID(albumID, coverURL)
+	if err != nil {
 		http.Error(w, "error guardando referencia de carátula en base de datos", http.StatusInternalServerError)
 		return
+	}
+
+	// Eliminar carátula personalizada anterior huérfana si existía para no desperdiciar microSD
+	if strings.HasPrefix(prevCover, "/api/covers/custom_") && prevCover != coverURL {
+		oldName := filepath.Base(strings.Split(prevCover, "?")[0])
+		if oldName != "" && oldName != filename {
+			_ = os.Remove(filepath.Join(s.coversDir, oldName))
+			_ = os.Remove(filepath.Join(s.coversDir, "thumb", oldName))
+			_ = os.Remove(filepath.Join(s.coversDir, "hd", oldName))
+		}
 	}
 
 	s.eventsHub.Broadcast("library_updated", map[string]interface{}{

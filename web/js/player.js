@@ -764,6 +764,7 @@ function renderEQCurveVisual(bands) {
   }
 }
 
+// renderEQSliders sincroniza los 5 deslizadores de banda en dB y actualiza la curva SVG del ecualizador.
 export function renderEQSliders(bands) {
   const safe = Array.isArray(bands) && bands.length === 5 ? bands : [0, 0, 0, 0, 0];
   document.querySelectorAll('#eqBandsList .eq-band-slider').forEach((slider) => {

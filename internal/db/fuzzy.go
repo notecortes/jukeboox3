@@ -1,10 +1,38 @@
 package db
 
 import (
+	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 )
+
+type fuzzyArtistEntry struct {
+	artist Artist
+	norm   string
+}
+
+type fuzzyAlbumEntry struct {
+	album     Album
+	normTitle string
+	normArt   string
+}
+
+type fuzzyTrackEntry struct {
+	id              int64
+	playCount       int
+	normTitle       string
+	normTitleArtist string
+}
+
+type fuzzySearchCache struct {
+	mu           sync.RWMutex
+	builtVersion int64
+	artists      []fuzzyArtistEntry
+	albums       []fuzzyAlbumEntry
+	tracks       []fuzzyTrackEntry
+}
 
 // NormalizeSearchText elimina tildes, signos y mayúsculas para permitir búsquedas tolerantes a acentos y errores.
 func NormalizeSearchText(raw string) string {
@@ -193,12 +221,77 @@ func fuzzyMatchScore(queryNorm, targetNorm string) int {
 	return scoreSum / matched
 }
 
-// FuzzyFallbackSearch complementa Search tolerando tildes omitidas y erratas en artistas, álbumes y canciones.
+// ensureFuzzyCache construye o reutiliza el índice normalizado en memoria sincronizado con LibraryVersion().
+func (d *DB) ensureFuzzyCache() ([]fuzzyArtistEntry, []fuzzyAlbumEntry, []fuzzyTrackEntry) {
+	curVer := d.LibraryVersion()
+	d.fuzzyCache.mu.RLock()
+	if d.fuzzyCache.builtVersion == curVer && curVer > 0 && d.fuzzyCache.tracks != nil {
+		arts, albs, trs := d.fuzzyCache.artists, d.fuzzyCache.albums, d.fuzzyCache.tracks
+		d.fuzzyCache.mu.RUnlock()
+		return arts, albs, trs
+	}
+	d.fuzzyCache.mu.RUnlock()
+
+	d.fuzzyCache.mu.Lock()
+	defer d.fuzzyCache.mu.Unlock()
+	if d.fuzzyCache.builtVersion == curVer && curVer > 0 && d.fuzzyCache.tracks != nil {
+		return d.fuzzyCache.artists, d.fuzzyCache.albums, d.fuzzyCache.tracks
+	}
+
+	var arts []fuzzyArtistEntry
+	if allArtists, err := d.GetArtists(); err == nil {
+		arts = make([]fuzzyArtistEntry, 0, len(allArtists))
+		for _, ar := range allArtists {
+			arts = append(arts, fuzzyArtistEntry{artist: ar, norm: NormalizeSearchText(ar.Name)})
+		}
+	}
+
+	var albs []fuzzyAlbumEntry
+	if allAlbums, err := d.GetAlbumsFiltered(0); err == nil {
+		albs = make([]fuzzyAlbumEntry, 0, len(allAlbums))
+		for _, alb := range allAlbums {
+			albs = append(albs, fuzzyAlbumEntry{
+				album:     alb,
+				normTitle: NormalizeSearchText(alb.Title),
+				normArt:   NormalizeSearchText(alb.Artist),
+			})
+		}
+	}
+
+	var trs []fuzzyTrackEntry
+	rows, err := d.reader().Query(`SELECT id, title, artist, play_count FROM tracks ORDER BY play_count DESC LIMIT 30000`)
+	if err == nil {
+		for rows.Next() {
+			var id int64
+			var title, artist string
+			var pc int
+			if rows.Scan(&id, &title, &artist, &pc) == nil {
+				trs = append(trs, fuzzyTrackEntry{
+					id:              id,
+					playCount:       pc,
+					normTitle:       NormalizeSearchText(title),
+					normTitleArtist: NormalizeSearchText(title + " " + artist),
+				})
+			}
+		}
+		_ = rows.Close()
+	}
+
+	d.fuzzyCache.artists = arts
+	d.fuzzyCache.albums = albs
+	d.fuzzyCache.tracks = trs
+	d.fuzzyCache.builtVersion = curVer
+	return arts, albs, trs
+}
+
+// FuzzyFallbackSearch complementa Search tolerando tildes omitidas y erratas usando un índice normalizado en RAM (< 2 ms).
 func (d *DB) FuzzyFallbackSearch(rawQuery string) ([]Track, []Album, []Artist) {
 	qNorm := NormalizeSearchText(rawQuery)
 	if len([]rune(qNorm)) < 2 {
 		return nil, nil, nil
 	}
+
+	cachedArtists, cachedAlbums, cachedTracks := d.ensureFuzzyCache()
 
 	type scoredArtist struct {
 		art   Artist
@@ -208,57 +301,51 @@ func (d *DB) FuzzyFallbackSearch(rawQuery string) ([]Track, []Album, []Artist) {
 		alb   Album
 		score int
 	}
-	type scoredTrack struct {
-		tr    Track
-		score int
+	type scoredTrackID struct {
+		id        int64
+		playCount int
+		score     int
 	}
 
-	// 1. Artistas con coincidencia difusa
+	// 1. Artistas con coincidencia difusa en memoria
 	var matchedArtists []scoredArtist
-	if allArtists, err := d.GetArtists(); err == nil {
-		for _, ar := range allArtists {
-			sc := fuzzyMatchScore(qNorm, NormalizeSearchText(ar.Name))
-			if sc > 0 {
-				matchedArtists = append(matchedArtists, scoredArtist{art: ar, score: sc})
-			}
+	for _, ar := range cachedArtists {
+		sc := fuzzyMatchScore(qNorm, ar.norm)
+		if sc > 0 {
+			matchedArtists = append(matchedArtists, scoredArtist{art: ar.artist, score: sc})
 		}
-		sort.Slice(matchedArtists, func(i, j int) bool {
-			if matchedArtists[i].score != matchedArtists[j].score {
-				return matchedArtists[i].score > matchedArtists[j].score
-			}
-			return matchedArtists[i].art.TrackCount > matchedArtists[j].art.TrackCount
-		})
-		if len(matchedArtists) > 10 {
-			matchedArtists = matchedArtists[:10]
+	}
+	sort.Slice(matchedArtists, func(i, j int) bool {
+		if matchedArtists[i].score != matchedArtists[j].score {
+			return matchedArtists[i].score > matchedArtists[j].score
 		}
+		return matchedArtists[i].art.TrackCount > matchedArtists[j].art.TrackCount
+	})
+	if len(matchedArtists) > 10 {
+		matchedArtists = matchedArtists[:10]
 	}
 
 	// 2. Álbumes con coincidencia difusa (título o artista)
 	var matchedAlbums []scoredAlbum
-	if allAlbums, err := d.GetAlbumsFiltered(0); err == nil {
-		for _, alb := range allAlbums {
-			scTitle := fuzzyMatchScore(qNorm, NormalizeSearchText(alb.Title))
-			scArt := fuzzyMatchScore(qNorm, NormalizeSearchText(alb.Artist))
-			sc := scTitle
-			if scArt > sc {
-				sc = scArt
-			}
-			if sc > 0 {
-				matchedAlbums = append(matchedAlbums, scoredAlbum{alb: alb, score: sc})
-			}
+	for _, alb := range cachedAlbums {
+		sc := fuzzyMatchScore(qNorm, alb.normTitle)
+		if scArt := fuzzyMatchScore(qNorm, alb.normArt); scArt > sc {
+			sc = scArt
 		}
-		sort.Slice(matchedAlbums, func(i, j int) bool {
-			if matchedAlbums[i].score != matchedAlbums[j].score {
-				return matchedAlbums[i].score > matchedAlbums[j].score
-			}
-			return matchedAlbums[i].alb.TrackCount > matchedAlbums[j].alb.TrackCount
-		})
-		if len(matchedAlbums) > 12 {
-			matchedAlbums = matchedAlbums[:12]
+		if sc > 0 {
+			matchedAlbums = append(matchedAlbums, scoredAlbum{alb: alb.album, score: sc})
 		}
 	}
+	sort.Slice(matchedAlbums, func(i, j int) bool {
+		if matchedAlbums[i].score != matchedAlbums[j].score {
+			return matchedAlbums[i].score > matchedAlbums[j].score
+		}
+		return matchedAlbums[i].alb.TrackCount > matchedAlbums[j].alb.TrackCount
+	})
+	if len(matchedAlbums) > 12 {
+		matchedAlbums = matchedAlbums[:12]
+	}
 
-	// 3. Pistas: si hubo artistas/álbumes difusos traer sus temas top; si no, buscar en títulos con tolerancia a tildes
 	artistsOut := make([]Artist, 0, len(matchedArtists))
 	for _, sa := range matchedArtists {
 		artistsOut = append(artistsOut, sa.art)
@@ -268,78 +355,87 @@ func (d *DB) FuzzyFallbackSearch(rawQuery string) ([]Track, []Album, []Artist) {
 		albumsOut = append(albumsOut, sa.alb)
 	}
 
-	var matchedTracks []scoredTrack
-	seenTrackID := make(map[int64]bool)
-
-	if len(artistsOut) > 0 {
-		for i := 0; i < len(artistsOut) && i < 3; i++ {
-			if trs, err := d.GetTracksByArtist(artistsOut[i].Name); err == nil {
-				for _, tr := range trs {
-					if seenTrackID[tr.ID] {
-						continue
-					}
-					seenTrackID[tr.ID] = true
-					sc := fuzzyMatchScore(qNorm, NormalizeSearchText(tr.Title+" "+tr.Artist))
-					if sc < 55 {
-						sc = 55
-					}
-					matchedTracks = append(matchedTracks, scoredTrack{tr: tr, score: sc})
-				}
-			}
+	// 3. Pistas: buscar en el índice RAM completo y recuperar solo los 20 registros ganadores de SQLite
+	var matchedIDs []scoredTrackID
+	seenID := make(map[int64]bool, 32)
+	for _, tr := range cachedTracks {
+		sc := fuzzyMatchScore(qNorm, tr.normTitle)
+		if sc == 0 {
+			sc = fuzzyMatchScore(qNorm, tr.normTitleArtist)
+		}
+		if sc > 0 {
+			seenID[tr.id] = true
+			matchedIDs = append(matchedIDs, scoredTrackID{id: tr.id, playCount: tr.playCount, score: sc})
 		}
 	}
 
-	if len(matchedTracks) < 8 {
-		rows, err := d.reader().Query(`
+	sort.Slice(matchedIDs, func(i, j int) bool {
+		if matchedIDs[i].score != matchedIDs[j].score {
+			return matchedIDs[i].score > matchedIDs[j].score
+		}
+		return matchedIDs[i].playCount > matchedIDs[j].playCount
+	})
+	if len(matchedIDs) > 20 {
+		matchedIDs = matchedIDs[:20]
+	}
+
+	tracksOut := make([]Track, 0, len(matchedIDs))
+	if len(matchedIDs) > 0 {
+		placeholders := make([]string, len(matchedIDs))
+		args := make([]interface{}, len(matchedIDs))
+		orderMap := make(map[int64]int, len(matchedIDs))
+		for i, m := range matchedIDs {
+			placeholders[i] = "?"
+			args[i] = m.id
+			orderMap[m.id] = i
+		}
+		q := fmt.Sprintf(`
 			SELECT id, path, filename, title, artist, album, album_artist, genre,
 			       year, duration, track_number, bitrate, sample_rate, format,
 			       source, cover_url, favorite, play_count, bpm, created_at
 			FROM tracks
-			ORDER BY play_count DESC
-			LIMIT 2500
-		`)
-		if err == nil {
-			defer rows.Close()
+			WHERE id IN (%s)
+		`, strings.Join(placeholders, ","))
+		if rows, err := d.reader().Query(q, args...); err == nil {
+			byID := make(map[int64]Track, len(matchedIDs))
 			for rows.Next() {
 				var t Track
 				var fav int
 				var createdAt string
-				if err := rows.Scan(
+				if rows.Scan(
 					&t.ID, &t.Path, &t.Filename, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist, &t.Genre,
 					&t.Year, &t.Duration, &t.TrackNumber, &t.Bitrate, &t.SampleRate, &t.Format,
 					&t.Source, &t.CoverURL, &fav, &t.PlayCount, &t.BPM, &createdAt,
-				); err != nil {
-					continue
-				}
-				if seenTrackID[t.ID] {
-					continue
-				}
-				sc := fuzzyMatchScore(qNorm, NormalizeSearchText(t.Title))
-				if sc == 0 {
-					sc = fuzzyMatchScore(qNorm, NormalizeSearchText(t.Title+" "+t.Artist))
-				}
-				if sc > 0 {
+				) == nil {
 					t.Favorite = (fav == 1)
-					seenTrackID[t.ID] = true
-					matchedTracks = append(matchedTracks, scoredTrack{tr: t, score: sc})
+					byID[t.ID] = t
+				}
+			}
+			_ = rows.Close()
+			for _, m := range matchedIDs {
+				if tr, ok := byID[m.id]; ok {
+					tracksOut = append(tracksOut, tr)
 				}
 			}
 		}
 	}
 
-	sort.Slice(matchedTracks, func(i, j int) bool {
-		if matchedTracks[i].score != matchedTracks[j].score {
-			return matchedTracks[i].score > matchedTracks[j].score
+	if len(tracksOut) < 8 && len(artistsOut) > 0 {
+		for i := 0; i < len(artistsOut) && i < 2 && len(tracksOut) < 20; i++ {
+			if trs, err := d.GetTracksByArtist(artistsOut[i].Name); err == nil {
+				for _, tr := range trs {
+					if seenID[tr.ID] {
+						continue
+					}
+					seenID[tr.ID] = true
+					tracksOut = append(tracksOut, tr)
+					if len(tracksOut) >= 20 {
+						break
+					}
+				}
+			}
 		}
-		return matchedTracks[i].tr.PlayCount > matchedTracks[j].tr.PlayCount
-	})
-	if len(matchedTracks) > 20 {
-		matchedTracks = matchedTracks[:20]
 	}
 
-	tracksOut := make([]Track, 0, len(matchedTracks))
-	for _, st := range matchedTracks {
-		tracksOut = append(tracksOut, st.tr)
-	}
 	return tracksOut, albumsOut, artistsOut
 }

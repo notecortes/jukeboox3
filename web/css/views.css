@@ -2210,3 +2210,39 @@
 .queue-item.drag-over {
   border-top: 3px solid var(--accent-light);
 }
+
+
+/* Modo Fiesta QR e invitados */
+.party-guest-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-lg);
+  background: rgba(124, 58, 237, 0.16);
+  border: 1px solid rgba(139, 92, 246, 0.45);
+  font-size: 0.82rem;
+  color: var(--text-primary);
+}
+
+.party-guest-banner.hidden {
+  display: none;
+}
+
+body.party-guest [data-tab="settings"],
+body.party-guest #btnQueueClear,
+body.party-guest #btnQueueShuffle,
+body.party-guest #btnEditAlbumMetadata {
+  display: none !important;
+}
+
+.party-qr-box {
+  display: inline-flex;
+  padding: 12px;
+  background: #ffffff;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  margin: 4px auto;
+}

@@ -180,12 +180,14 @@ services:
     container_name: aurabox-snapserver
     profiles: ["multiroom"]
     restart: unless-stopped
+    command:
+      - "--stream.source=pipe:///run/mpd/snapfifo?name=AuraBox&sampleformat=48000:16:2&codec=flac"
     ports:
       - "4084:1704"  # Stream PCM sincronizado para clientes Snapclient
       - "4085:1705"  # Control JSON-RPC Snapcast
       - "4086:1780"  # Interfaz Web Snapweb
     volumes:
-      - mpd_run:/run/mpd:ro
+      - mpd_run:/run/mpd
     deploy:
       resources:
         limits:

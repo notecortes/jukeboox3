@@ -38,6 +38,7 @@ import (
 	"aurabox/internal/podcasts"
 	"aurabox/internal/scanner"
 	"aurabox/internal/smartmix"
+	"aurabox/internal/subsonic"
 	"aurabox/internal/tlsutil"
 )
 
@@ -52,6 +53,9 @@ type Server struct {
 	covers            *covers.Service
 	certManager       *tlsutil.CertManager
 	alexa             *alexa.Service
+	subsonic          *subsonic.Service
+	adminAuth         *AdminAuthManager
+	partyMode         *PartyModeManager
 	streamClient      *http.Client
 	httpClient        *http.Client
 	streamUpstreamURL string
@@ -227,6 +231,9 @@ func main() {
 		forceHTTPS:      forceHTTPS,
 		startTime:       time.Now(),
 	}
+	srv.initAdminAuth()
+	srv.initPartyMode()
+	srv.subsonic = subsonic.NewService(database, coversDir, srv.isSafeMusicPath)
 
 	alexaCfg := alexa.Config{
 		SkillIDs:        alexaSkillIDs,
@@ -408,7 +415,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/player/repeat", requireMethod(s.handleRepeat, http.MethodPost))
 	mux.HandleFunc("/api/player/volume", requireMethod(s.handleVolume, http.MethodPost))
 	mux.HandleFunc("/api/player/volume/step", requireMethod(s.handleVolumeStep, http.MethodPost))
-	mux.HandleFunc("/api/player/volume/max", requireMethod(s.handleVolumeMax, http.MethodPost))
+	mux.HandleFunc("/api/player/volume/max", requireMethod(s.requireAdmin(s.handleVolumeMax), http.MethodPost))
 	mux.HandleFunc("/api/player/output", requireMethod(s.handleSelectOutput, http.MethodPost))
 	mux.HandleFunc("/api/player/dsp", requireMethod(s.handleSetDSP, http.MethodPost))
 	mux.HandleFunc("/api/player/outputs/refresh", requireMethod(s.handleRefreshOutputs, http.MethodPost))
@@ -433,8 +440,8 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/library/albums", requireMethod(s.handleLibraryAlbums, http.MethodGet))
 	mux.HandleFunc("/api/library/album", requireMethod(s.handleLibraryAlbumDetail, http.MethodGet))
 	mux.HandleFunc("/api/library/album/cover/fetch", requireMethod(s.handleLibraryAlbumCoverFetch, http.MethodPost))
-	mux.HandleFunc("/api/library/album/metadata", requireMethod(s.handleUpdateAlbumMetadata, http.MethodPost))
-	mux.HandleFunc("/api/library/album/cover", requireMethod(s.handleUploadAlbumCover, http.MethodPost))
+	mux.HandleFunc("/api/library/album/metadata", requireMethod(s.requireAdmin(s.handleUpdateAlbumMetadata), http.MethodPost))
+	mux.HandleFunc("/api/library/album/cover", requireMethod(s.requireAdmin(s.handleUploadAlbumCover), http.MethodPost))
 	mux.HandleFunc("/api/stats", requireMethod(s.handleStats, http.MethodGet))
 	mux.HandleFunc("/api/library/artists", requireMethod(s.handleLibraryArtists, http.MethodGet))
 	mux.HandleFunc("/api/library/artist", requireMethod(s.handleLibraryArtistDetail, http.MethodGet))
@@ -466,17 +473,33 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/security/ca.crt", requireMethod(s.handleDownloadCACert, http.MethodGet, http.MethodHead))
 	mux.HandleFunc("/api/alexa/status", requireMethod(s.handleAlexaStatus, http.MethodGet))
 
+	// 9b. Autenticación PIN de Administrador y Modo Fiesta con QR
+	mux.HandleFunc("/api/auth/status", requireMethod(s.handleAuthStatus, http.MethodGet))
+	mux.HandleFunc("/api/auth/login", requireMethod(s.handleAuthLogin, http.MethodPost))
+	mux.HandleFunc("/api/auth/logout", requireMethod(s.handleAuthLogout, http.MethodPost))
+	mux.HandleFunc("/api/auth/pin", requireMethod(s.handleAuthSetPIN, http.MethodPost))
+	mux.HandleFunc("/api/party/status", requireMethod(s.handlePartyStatus, http.MethodGet))
+	mux.HandleFunc("/api/party/config", requireMethod(s.requireAdmin(s.handlePartyConfig), http.MethodPost))
+	mux.HandleFunc("/api/party/add", requireMethod(s.handlePartyAdd, http.MethodPost))
+
+	// 9c. Pasarela OpenSubsonic para Android Auto y Apple CarPlay
+	mux.HandleFunc("/api/subsonic/status", requireMethod(s.handleSubsonicStatus, http.MethodGet))
+	mux.HandleFunc("/api/subsonic/config", requireMethod(s.requireAdmin(s.handleSubsonicConfig), http.MethodPost))
+	if s.subsonic != nil {
+		s.subsonic.RegisterRoutes(mux)
+	}
+
 	// 10. API de Podcasts, Búsqueda Online y OPML
 	mux.HandleFunc("/api/podcasts", requireMethod(s.handlePodcasts, http.MethodGet))
 	mux.HandleFunc("/api/podcasts/subscribe", requireMethod(s.handlePodcastSubscribe, http.MethodPost))
-	mux.HandleFunc("/api/podcasts/unsubscribe", requireMethod(s.handlePodcastUnsubscribe, http.MethodDelete, http.MethodPost))
+	mux.HandleFunc("/api/podcasts/unsubscribe", requireMethod(s.requireAdmin(s.handlePodcastUnsubscribe), http.MethodDelete, http.MethodPost))
 	mux.HandleFunc("/api/podcasts/favorite", requireMethod(s.handlePodcastFavorite, http.MethodPost))
 	mux.HandleFunc("/api/podcasts/episodes", requireMethod(s.handlePodcastEpisodes, http.MethodGet))
 	mux.HandleFunc("/api/podcasts/episodes/favorite", requireMethod(s.handlePodcastEpisodeFavorite, http.MethodPost))
 	mux.HandleFunc("/api/podcasts/episodes/played", requireMethod(s.handlePodcastEpisodePlayed, http.MethodPost))
 	mux.HandleFunc("/api/podcasts/play", requireMethod(s.handlePodcastPlay, http.MethodPost))
 	mux.HandleFunc("/api/podcasts/search", requireMethod(s.handlePodcastSearch, http.MethodGet))
-	mux.HandleFunc("/api/podcasts/opml/import", requireMethod(s.handlePodcastOPMLImport, http.MethodPost))
+	mux.HandleFunc("/api/podcasts/opml/import", requireMethod(s.requireAdmin(s.handlePodcastOPMLImport), http.MethodPost))
 	mux.HandleFunc("/api/podcasts/opml/export", requireMethod(s.handlePodcastOPMLExport, http.MethodGet))
 	mux.HandleFunc("/api/podcasts/refresh", requireMethod(s.handlePodcastsRefresh, http.MethodPost))
 	mux.HandleFunc("/api/podcasts/progress", requireMethod(s.handlePodcastProgress, http.MethodPost))
@@ -485,7 +508,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/playlists", requireMethod(s.handlePlaylists, http.MethodGet, http.MethodPost))
 	mux.HandleFunc("/api/playlists/detail", requireMethod(s.handlePlaylistDetail, http.MethodGet))
 	mux.HandleFunc("/api/playlists/update", requireMethod(s.handlePlaylistUpdate, http.MethodPost))
-	mux.HandleFunc("/api/playlists/delete", requireMethod(s.handlePlaylistDelete, http.MethodDelete, http.MethodPost))
+	mux.HandleFunc("/api/playlists/delete", requireMethod(s.requireAdmin(s.handlePlaylistDelete), http.MethodDelete, http.MethodPost))
 	mux.HandleFunc("/api/playlists/tracks/add", requireMethod(s.handlePlaylistTracksAdd, http.MethodPost))
 	mux.HandleFunc("/api/playlists/tracks/remove", requireMethod(s.handlePlaylistTracksRemove, http.MethodPost))
 	mux.HandleFunc("/api/playlists/tracks/reorder", requireMethod(s.handlePlaylistTracksReorder, http.MethodPost))
@@ -494,12 +517,19 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/playlists/import", requireMethod(s.handlePlaylistImport, http.MethodPost))
 }
 
-// noCacheMiddleware previene que el navegador almacene en caché HTML, JS o CSS desactualizados.
+// noCacheMiddleware evita caché obsoleta en HTML/SW/manifest y permite cachear estáticos versionados (?v= o /assets/).
 func noCacheMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		w.Header().Set("Pragma", "no-cache")
-		w.Header().Set("Expires", "0")
+		p := r.URL.Path
+		hasVersion := r.URL.Query().Get("v") != ""
+		isAssetImg := strings.HasPrefix(p, "/assets/") && (strings.HasSuffix(p, ".png") || strings.HasSuffix(p, ".svg"))
+		if (hasVersion && (strings.HasPrefix(p, "/css/") || strings.HasPrefix(p, "/js/"))) || isAssetImg {
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			w.Header().Set("Pragma", "no-cache")
+			w.Header().Set("Expires", "0")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -659,6 +689,9 @@ func compressionAndSecurityMiddleware(next http.Handler) http.Handler {
 			r.Header.Get("Range") != "" ||
 			r.URL.Path == "/api/events" ||
 			r.URL.Path == "/api/stream" ||
+			strings.HasPrefix(r.URL.Path, "/rest/stream") ||
+			strings.HasPrefix(r.URL.Path, "/rest/download") ||
+			strings.HasPrefix(r.URL.Path, "/rest/getCoverArt") ||
 			strings.HasPrefix(r.URL.Path, "/api/covers/") ||
 			r.URL.Path == "/api/security/ca.crt" ||
 			!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
@@ -1540,9 +1573,15 @@ func (s *Server) handleLibraryRecent(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, tracks)
 }
 
-// handleLibraryAlbums devuelve los álbumes (> 5 pistas por defecto, o todos si ?include_all=true).
+// handleLibraryAlbums devuelve los álbumes (> 5 pistas por defecto, o todos si ?include_all=true) con validación ETag.
 func (s *Server) handleLibraryAlbums(w http.ResponseWriter, r *http.Request) {
 	includeAll := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_all")), "true") || r.URL.Query().Get("include_all") == "1"
+	etag := fmt.Sprintf(`W/"albums-%d-%v"`, s.database.LibraryVersion(), includeAll)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
 	var albums []db.Album
 	var err error
 	if includeAll {
@@ -1555,6 +1594,8 @@ func (s *Server) handleLibraryAlbums(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error al consultar álbumes", http.StatusInternalServerError)
 		return
 	}
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
 	jsonResponse(w, http.StatusOK, albums)
 }
 
@@ -1643,14 +1684,21 @@ func (s *Server) handleLibraryAlbumCoverFetch(w http.ResponseWriter, r *http.Req
 	})
 }
 
-// handleLibraryArtists devuelve todos los artistas con sus totales.
+// handleLibraryArtists devuelve todos los artistas con sus totales y soporte ETag para evitar descargas redundantes.
 func (s *Server) handleLibraryArtists(w http.ResponseWriter, r *http.Request) {
+	etag := fmt.Sprintf(`W/"artists-%d"`, s.database.LibraryVersion())
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	artists, err := s.database.GetArtists()
 	if err != nil {
 		log.Printf("[DB] Error listando artistas: %v", err)
 		http.Error(w, "error al consultar artistas", http.StatusInternalServerError)
 		return
 	}
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
 	jsonResponse(w, http.StatusOK, artists)
 }
 
@@ -2201,6 +2249,10 @@ func (s *Server) handleRadios(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, radios)
 
 	case http.MethodPost:
+		if s.adminAuth != nil && s.adminAuth.IsEnabled() && !s.adminAuth.IsRequestAuthorized(r) {
+			http.Error(w, "PIN de administrador requerido", http.StatusUnauthorized)
+			return
+		}
 		var payload struct {
 			Name        string `json:"name"`
 			StreamURL   string `json:"stream_url"`
@@ -2256,6 +2308,10 @@ func (s *Server) handleRadios(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusCreated, station)
 
 	case http.MethodDelete:
+		if s.adminAuth != nil && s.adminAuth.IsEnabled() && !s.adminAuth.IsRequestAuthorized(r) {
+			http.Error(w, "PIN de administrador requerido", http.StatusUnauthorized)
+			return
+		}
 		idStr := strings.TrimSpace(r.URL.Query().Get("id"))
 		id, err := strconv.ParseInt(idStr, 10, 64)
 		if err != nil || id <= 0 {
@@ -2424,6 +2480,10 @@ func (s *Server) handleRadioPlay(w http.ResponseWriter, r *http.Request) {
 // handleSettings lee o actualiza configuraciones permitidas del sistema bajo lista blanca estricta.
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
+		if s.adminAuth != nil && s.adminAuth.IsEnabled() && !s.adminAuth.IsRequestAuthorized(r) {
+			http.Error(w, "PIN de administrador requerido", http.StatusUnauthorized)
+			return
+		}
 		var payload map[string]string
 		if err := decodeJSONBody(w, r, &payload); err != nil {
 			http.Error(w, "json inválido", http.StatusBadRequest)
@@ -2610,6 +2670,10 @@ func hasControlChars(s string) bool {
 // handleNASConfig gestiona la consulta y guardado seguro de parámetros NAS sin persistir contraseñas en claro en SQLite.
 func (s *Server) handleNASConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
+		if s.adminAuth != nil && s.adminAuth.IsEnabled() && !s.adminAuth.IsRequestAuthorized(r) {
+			http.Error(w, "PIN de administrador requerido", http.StatusUnauthorized)
+			return
+		}
 		var payload struct {
 			Alias    string `json:"alias"`
 			Host     string `json:"host"`

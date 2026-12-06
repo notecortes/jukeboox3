@@ -17,6 +17,9 @@ async function requestHelper(endpoint, options = {}) {
     });
     if (!res.ok) {
       const errText = await res.text();
+      if (res.status === 401 && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('aurabox:pin-required', { detail: { endpoint } }));
+      }
       throw new Error(`API Error [${res.status}]: ${errText}`);
     }
     return await res.json();
@@ -656,6 +659,66 @@ export async function uploadAlbumCover(albumId, file) {
     throw new Error(text || `Error ${res.status}`);
   }
   return res.json();
+}
+
+// getAuthStatus consulta si el PIN de administrador está activo y si la sesión actual está desbloqueada.
+export function getAuthStatus() {
+  return requestHelper('/auth/status');
+}
+
+// loginAdmin valida el PIN de administrador y establece la cookie de sesión HttpOnly.
+export function loginAdmin(pin) {
+  return requestHelper('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ pin })
+  });
+}
+
+// logoutAdmin cierra la sesión de administrador actual.
+export function logoutAdmin() {
+  return requestHelper('/auth/logout', { method: 'POST' });
+}
+
+// setAdminPIN activa, cambia o desactiva el PIN de administrador.
+export function setAdminPIN(currentPin, newPin) {
+  return requestHelper('/auth/pin', {
+    method: 'POST',
+    body: JSON.stringify({ current_pin: currentPin || '', new_pin: newPin || '' })
+  });
+}
+
+// getPartyStatus consulta si el Modo Fiesta está activo y la cuota restante del invitado.
+export function getPartyStatus() {
+  return requestHelper('/party/status');
+}
+
+// setPartyConfig activa o ajusta las reglas anti-caos del Modo Fiesta (requiere sesión admin si hay PIN).
+export function setPartyConfig(enabled, maxTracks = 3, windowMinutes = 15) {
+  return requestHelper('/party/config', {
+    method: 'POST',
+    body: JSON.stringify({ enabled, max_tracks: maxTracks, window_minutes: windowMinutes })
+  });
+}
+
+// partyAddTrack permite a un invitado añadir una canción al final de la cola respetando su cuota.
+export function partyAddTrack(trackId) {
+  return requestHelper('/party/add', {
+    method: 'POST',
+    body: JSON.stringify({ track_id: trackId })
+  });
+}
+
+// getSubsonicStatus consulta la URL y estado de compatibilidad Android Auto / OpenSubsonic.
+export function getSubsonicStatus() {
+  return requestHelper('/subsonic/status');
+}
+
+// setSubsonicConfig guarda las credenciales de acceso remoto para Android Auto / OpenSubsonic.
+export function setSubsonicConfig(username, password, enabled) {
+  return requestHelper('/subsonic/config', {
+    method: 'POST',
+    body: JSON.stringify({ username, password, enabled })
+  });
 }
 
 

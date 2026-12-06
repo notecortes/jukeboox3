@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -21,10 +22,22 @@ var embeddedRadiosJSON []byte
 
 // DB gestiona las conexiones SQLite separando un escritor único serializado y un pool concurrente de lectura en WAL.
 type DB struct {
-	conn     *sql.DB
-	readConn *sql.DB
-	writeMu  sync.Mutex
-	hasFTS5  bool
+	conn       *sql.DB
+	readConn   *sql.DB
+	writeMu    sync.Mutex
+	hasFTS5    bool
+	libVersion atomic.Int64
+	fuzzyCache fuzzySearchCache
+}
+
+// LibraryVersion devuelve un contador monotónico que cambia cada vez que se modifica el catálogo musical.
+func (d *DB) LibraryVersion() int64 {
+	return d.libVersion.Load()
+}
+
+// BumpLibraryVersion invalida la caché en memoria de búsqueda difusa y las respuestas HTTP con ETag.
+func (d *DB) BumpLibraryVersion() {
+	d.libVersion.Add(1)
 }
 
 // isMemorySQLiteDSN detecta si la ruta de SQLite apunta a una base de datos efímera en memoria.
@@ -104,10 +117,13 @@ func InitDB(dbPath string) (*DB, error) {
 	}
 
 	db := &DB{conn: conn, readConn: readConn}
+	db.libVersion.Store(1)
 	if err := db.createSchema(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("error al crear esquema: %w", err)
 	}
+	db.repairCorruptIndexesIfNeeded()
+	db.compactPodcastsOnce()
 
 	if err := db.seedDefaultRadios(); err != nil {
 		log.Printf("[DB] Advertencia al sembrar radios: %v", err)
@@ -302,6 +318,7 @@ func (d *DB) createSchema() error {
 	_, _ = d.conn.Exec(`CREATE INDEX IF NOT EXISTS idx_podcasts_favorite ON podcasts(favorite)`)
 	_, _ = d.conn.Exec(`ALTER TABLE podcast_episodes ADD COLUMN favorite INTEGER DEFAULT 0`)
 	_, _ = d.conn.Exec(`CREATE INDEX IF NOT EXISTS idx_podcast_episodes_favorite ON podcast_episodes(favorite)`)
+	_, _ = d.conn.Exec(`ALTER TABLE tracks ADD COLUMN user_edited INTEGER DEFAULT 0`)
 
 	// Inicialización del motor de búsqueda SQLite FTS5 y triggers de sincronización
 	ftsSchema := `
@@ -504,7 +521,79 @@ func (d *DB) upsertRadiosFromJSON(jsonBytes []byte, updateOnConflict bool) (int,
 	return count, nil
 }
 
-// UpsertTrack inserta o actualiza una pista de audio en la base de datos.
+// repairCorruptIndexesIfNeeded verifica la integridad rápida de SQLite al arrancar y repara índices o FTS5 dañados.
+func (d *DB) repairCorruptIndexesIfNeeded() {
+	rows, err := d.conn.Query("PRAGMA quick_check(10)")
+	if err != nil {
+		return
+	}
+	var issues []string
+	for rows.Next() {
+		var msg string
+		if rows.Scan(&msg) == nil && !strings.EqualFold(strings.TrimSpace(msg), "ok") {
+			issues = append(issues, msg)
+		}
+	}
+	_ = rows.Close()
+	if len(issues) == 0 {
+		return
+	}
+
+	log.Printf("[DB] Detectadas anomalías de integridad en SQLite (%d avisos); reparando índices automáticamente...", len(issues))
+	for _, stmt := range []string{
+		"DROP TRIGGER IF EXISTS tracks_ai",
+		"DROP TRIGGER IF EXISTS tracks_ad",
+		"DROP TRIGGER IF EXISTS tracks_au",
+		"DROP TABLE IF EXISTS tracks_fts",
+	} {
+		_, _ = d.conn.Exec(stmt)
+	}
+	_ = d.createSchema()
+	if d.hasFTS5 {
+		_, _ = d.conn.Exec("INSERT INTO tracks_fts(tracks_fts) VALUES('rebuild')")
+	}
+	_, _ = d.conn.Exec("REINDEX")
+	_, _ = d.conn.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	log.Printf("[DB] Reparación automática de índices SQLite completada")
+}
+
+// compactPodcastsOnce recorta descripciones gigantes heredadas y limita episodios antiguos no favoritos para ahorrar espacio en SD.
+func (d *DB) compactPodcastsOnce() {
+	if d.GetSetting("podcast_compacted_v1", "") == "1" {
+		return
+	}
+	d.writeMu.Lock()
+	res, err := d.conn.Exec(`
+		UPDATE podcast_episodes
+		SET description = SUBSTR(description, 1, 1497) || '...'
+		WHERE LENGTH(description) > 1500
+	`)
+	_, _ = d.conn.Exec(`
+		DELETE FROM podcast_episodes
+		WHERE favorite = 0 AND played = 0 AND progress <= 0
+		  AND id NOT IN (
+			SELECT id FROM (
+				SELECT id, ROW_NUMBER() OVER (PARTITION BY podcast_id ORDER BY id DESC) AS rn
+				FROM podcast_episodes
+			) WHERE rn <= 150
+		  )
+	`)
+	d.writeMu.Unlock()
+	if err == nil {
+		affected, _ := res.RowsAffected()
+		if affected > 0 {
+			log.Printf("[DB] Compactadas %d descripciones largas de episodios de podcasts", affected)
+		}
+	}
+	_ = d.SetSetting("podcast_compacted_v1", "1")
+	var freePages int
+	if d.conn.QueryRow("PRAGMA freelist_count").Scan(&freePages) == nil && freePages > 500 {
+		_, _ = d.conn.Exec("VACUUM")
+		_, _ = d.conn.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	}
+}
+
+// UpsertTrack inserta o actualiza una pista de audio en la base de datos preservando ediciones manuales del usuario.
 func (d *DB) UpsertTrack(t *Track) error {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
@@ -517,18 +606,22 @@ func (d *DB) UpsertTrack(t *Track) error {
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(path) DO UPDATE SET
 		title=excluded.title,
-		artist=excluded.artist,
-		album=excluded.album,
-		album_artist=excluded.album_artist,
-		genre=excluded.genre,
-		year=excluded.year,
+		artist=CASE WHEN tracks.user_edited = 1 THEN tracks.artist ELSE excluded.artist END,
+		album=CASE WHEN tracks.user_edited = 1 THEN tracks.album ELSE excluded.album END,
+		album_artist=CASE WHEN tracks.user_edited = 1 THEN tracks.album_artist ELSE excluded.album_artist END,
+		genre=CASE WHEN tracks.user_edited = 1 THEN tracks.genre ELSE excluded.genre END,
+		year=CASE WHEN tracks.user_edited = 1 THEN tracks.year ELSE excluded.year END,
 		duration=excluded.duration,
 		track_number=excluded.track_number,
 		bitrate=excluded.bitrate,
 		sample_rate=excluded.sample_rate,
 		format=excluded.format,
 		source=excluded.source,
-		cover_url=CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE tracks.cover_url END,
+		cover_url=CASE
+			WHEN tracks.user_edited = 1 AND tracks.cover_url LIKE '/api/covers/custom_%' THEN tracks.cover_url
+			WHEN excluded.cover_url != '' THEN excluded.cover_url
+			ELSE tracks.cover_url
+		END,
 		bpm=excluded.bpm
 	`
 	_, err := d.conn.Exec(query,
@@ -539,6 +632,7 @@ func (d *DB) UpsertTrack(t *Track) error {
 	if err != nil {
 		return err
 	}
+	d.BumpLibraryVersion()
 
 	var insertedID int64
 	if err := d.conn.QueryRow(`SELECT id FROM tracks WHERE path = ?`, t.Path).Scan(&insertedID); err == nil {
@@ -581,18 +675,22 @@ func (d *DB) BatchUpsertTracks(tracks []*Track) error {
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(path) DO UPDATE SET
 		title=excluded.title,
-		artist=excluded.artist,
-		album=excluded.album,
-		album_artist=excluded.album_artist,
-		genre=excluded.genre,
-		year=excluded.year,
+		artist=CASE WHEN tracks.user_edited = 1 THEN tracks.artist ELSE excluded.artist END,
+		album=CASE WHEN tracks.user_edited = 1 THEN tracks.album ELSE excluded.album END,
+		album_artist=CASE WHEN tracks.user_edited = 1 THEN tracks.album_artist ELSE excluded.album_artist END,
+		genre=CASE WHEN tracks.user_edited = 1 THEN tracks.genre ELSE excluded.genre END,
+		year=CASE WHEN tracks.user_edited = 1 THEN tracks.year ELSE excluded.year END,
 		duration=excluded.duration,
 		track_number=excluded.track_number,
 		bitrate=excluded.bitrate,
 		sample_rate=excluded.sample_rate,
 		format=excluded.format,
 		source=excluded.source,
-		cover_url=CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE tracks.cover_url END,
+		cover_url=CASE
+			WHEN tracks.user_edited = 1 AND tracks.cover_url LIKE '/api/covers/custom_%' THEN tracks.cover_url
+			WHEN excluded.cover_url != '' THEN excluded.cover_url
+			ELSE tracks.cover_url
+		END,
 		bpm=excluded.bpm
 	`
 	stmtTrack, err := tx.Prepare(trackQuery)
@@ -642,7 +740,11 @@ func (d *DB) BatchUpsertTracks(tracks []*Track) error {
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.BumpLibraryVersion()
+	return nil
 }
 
 // GetIndexedTrackDurations devuelve un mapa ruta -> duración para acelerar escaneos incrementales.
@@ -1510,7 +1612,11 @@ func (d *DB) BatchUpdateTrackProperties(updates []TrackPropertyUpdate) error {
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.BumpLibraryVersion()
+	return nil
 }
 
 // GetTracksNeedingDuration localiza pistas que tienen la duración por defecto (240s) o <= 0.
@@ -2552,7 +2658,11 @@ func (d *DB) SavePodcastEpisodes(podcastID int64, episodes []PodcastEpisode) err
 		_, _ = stmt.Exec(podcastID, guid, ep.Title, ep.Description, ep.EnclosureURL, ep.EnclosureType, ep.Duration, ep.PubDate)
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.BumpLibraryVersion()
+	return nil
 }
 
 // GetPodcastEpisodeByID obtiene un episodio por su identificador primario junto con los datos de su podcast.
@@ -2887,7 +2997,11 @@ func (d *DB) DeletePlaylist(id int64) error {
 		return fmt.Errorf("playlist no encontrada")
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.BumpLibraryVersion()
+	return nil
 }
 
 // AddTracksToPlaylist añade una o más canciones al final de una lista de reproducción.
@@ -2979,7 +3093,11 @@ func (d *DB) RemoveTrackFromPlaylist(playlistID int64, position int) error {
 	}
 
 	_, _ = tx.Exec(`UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`, playlistID)
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.BumpLibraryVersion()
+	return nil
 }
 
 // ReorderPlaylistTrack desplaza una pista de una posición de origen (fromPos) a una de destino (toPos).
@@ -3051,7 +3169,11 @@ func (d *DB) ReorderPlaylistTrack(playlistID int64, fromPos, toPos int) error {
 	}
 
 	_, _ = tx.Exec(`UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`, playlistID)
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.BumpLibraryVersion()
+	return nil
 }
 
 // ExportPlaylistM3U genera el contenido del archivo estándar M3U8 para su descarga o uso en reproductores externos.
