@@ -6,7 +6,7 @@
 import * as api from './api.js';
 import { state, updatePlayerState, updateQueueState, notifyListeners } from './state.js';
 import { installImageFallbackListener } from './sanitize.js';
-import { initPlayer, showToast } from './player.js';
+import { initPlayer, optimisticTogglePlay, optimisticNext, optimisticPrev, showToast } from './player.js';
 import { initGestures, openNowPlaying, closeNowPlaying } from './gestures.js';
 import { initQueue } from './queue.js';
 import { initLyrics } from './lyrics.js';
@@ -491,6 +491,32 @@ function initKeyboardShortcuts() {
       }
       if (e.target && typeof e.target.blur === 'function') {
         e.target.blur();
+      }
+      return;
+    }
+
+    // 2b. Teclas multimedia dedicadas de teclados (Logitech MediaPlayPause, Next, Prev, Stop)
+    const mediaKey = e.key || e.code;
+    if (
+      mediaKey === 'MediaPlayPause' ||
+      mediaKey === 'MediaPlay' ||
+      mediaKey === 'MediaPause' ||
+      mediaKey === 'MediaStop' ||
+      mediaKey === 'MediaTrackNext' ||
+      mediaKey === 'MediaTrackPrevious'
+    ) {
+      if (document.body.classList.contains('party-guest')) return;
+      e.preventDefault();
+      if (mediaKey === 'MediaPlayPause') {
+        optimisticTogglePlay();
+      } else if (mediaKey === 'MediaPlay') {
+        if (state.player.status !== 'play') optimisticTogglePlay();
+      } else if (mediaKey === 'MediaPause' || mediaKey === 'MediaStop') {
+        if (state.player.status === 'play') optimisticTogglePlay();
+      } else if (mediaKey === 'MediaTrackNext') {
+        optimisticNext();
+      } else if (mediaKey === 'MediaTrackPrevious') {
+        optimisticPrev();
       }
       return;
     }

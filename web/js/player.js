@@ -883,7 +883,7 @@ export function syncSettingsAudioControls() {
 }
 
 // optimisticTogglePlay ofrece retroalimentación visual inmediata (<100ms) antes de respuesta del servidor.
-function optimisticTogglePlay() {
+export function optimisticTogglePlay() {
   const isPlaying = (state.player.status === 'play');
   state.player.status = isPlaying ? 'pause' : 'play';
   if (state.player.status === 'play') {
@@ -1292,24 +1292,105 @@ function toggleLyricsView() {
   }
 }
 
-// setupMediaSession integra la API de navegación nativa en Android / iOS / Wearables.
+// setupMediaSession integra la API de navegación nativa y teclas multimedia de teclados (Logitech/MPRIS/SMTC).
+let silentMediaBridgeAudio = null;
+let silentMediaBridgeUnlocked = false;
+let lastMediaToggleMs = 0;
+
+// buildSilentWavDataURI genera un WAV PCM silencioso mínimo (1 segundo a 8kHz mono) para activar MediaSession en escritorio.
+function buildSilentWavDataURI() {
+  const header = [
+    0x52, 0x49, 0x46, 0x46, 0x24, 0x1f, 0x00, 0x00,
+    0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20,
+    0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+    0x40, 0x1f, 0x00, 0x00, 0x40, 0x1f, 0x00, 0x00,
+    0x01, 0x00, 0x08, 0x00, 0x64, 0x61, 0x74, 0x61,
+    0x00, 0x1f, 0x00, 0x00
+  ];
+  const bytes = new Uint8Array(header.length + 7936);
+  bytes.set(header, 0);
+  bytes.fill(0x80, header.length); // 0x80 = silencio exacto en PCM unsigned 8-bit
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return `data:audio/wav;base64,${btoa(bin)}`;
+}
+
+// syncSilentMediaBridge mantiene activo el audio silencioso cuando MPD suena para que Chrome/OS capturen MediaPlayPause incluso sin foco.
+function syncSilentMediaBridge() {
+  if (!('mediaSession' in navigator) || !silentMediaBridgeUnlocked) return;
+  if (document.body.classList.contains('party-guest')) return;
+
+  const webAudio = document.getElementById('webAudioPlayer');
+  const webAudioActive = Boolean(webAudio && !webAudio.paused);
+  const shouldBeActive = (state.player.status === 'play') && !webAudioActive;
+
+  if (!silentMediaBridgeAudio) {
+    silentMediaBridgeAudio = new Audio(buildSilentWavDataURI());
+    silentMediaBridgeAudio.loop = true;
+    silentMediaBridgeAudio.volume = 0.001;
+    silentMediaBridgeAudio.setAttribute('aria-hidden', 'true');
+  }
+
+  if (shouldBeActive && silentMediaBridgeAudio.paused) {
+    silentMediaBridgeAudio.play().catch(() => {});
+  } else if (!shouldBeActive && !silentMediaBridgeAudio.paused) {
+    silentMediaBridgeAudio.pause();
+  }
+}
+
+// setupMediaSession registra los handlers globales de MediaSession y desbloquea el puente silencioso al interactuar.
 function setupMediaSession() {
   if (!('mediaSession' in navigator)) return;
 
-  navigator.mediaSession.setActionHandler('play', () => api.play());
-  navigator.mediaSession.setActionHandler('pause', () => api.pause());
-  navigator.mediaSession.setActionHandler('previoustrack', () => api.prev());
-  navigator.mediaSession.setActionHandler('nexttrack', () => api.next());
+  const unlockBridge = () => {
+    silentMediaBridgeUnlocked = true;
+    syncSilentMediaBridge();
+  };
+  ['pointerdown', 'keydown'].forEach((ev) => {
+    window.addEventListener(ev, unlockBridge, { once: true, passive: true });
+  });
+
+  navigator.mediaSession.setActionHandler('play', () => {
+    if (document.body.classList.contains('party-guest')) return;
+    const now = Date.now();
+    if (now - lastMediaToggleMs < 180) return;
+    lastMediaToggleMs = now;
+    if (state.player.status !== 'play') optimisticTogglePlay();
+    else api.play();
+  });
+  navigator.mediaSession.setActionHandler('pause', () => {
+    if (document.body.classList.contains('party-guest')) return;
+    const now = Date.now();
+    if (now - lastMediaToggleMs < 180) return;
+    lastMediaToggleMs = now;
+    if (state.player.status === 'play') optimisticTogglePlay();
+    else api.pause();
+  });
+  navigator.mediaSession.setActionHandler('stop', () => {
+    if (document.body.classList.contains('party-guest')) return;
+    api.pause();
+  });
+  navigator.mediaSession.setActionHandler('previoustrack', () => {
+    if (document.body.classList.contains('party-guest')) return;
+    optimisticPrev();
+  });
+  navigator.mediaSession.setActionHandler('nexttrack', () => {
+    if (document.body.classList.contains('party-guest')) return;
+    optimisticNext();
+  });
   navigator.mediaSession.setActionHandler('seekto', (details) => {
+    if (document.body.classList.contains('party-guest')) return;
     if (!isLiveStreamTrack(state.player.current_track) && details.seekTime !== undefined) {
       api.seek(details.seekTime);
     }
   });
 }
 
-// updateMediaSession sincroniza carátula y metadatos con la pantalla de bloqueo.
+// updateMediaSession sincroniza carátula, metadatos y puente silencioso con la pantalla de bloqueo y teclas del teclado.
 function updateMediaSession() {
-  if (!('mediaSession' in navigator) || !state.player.current_track) return;
+  if (!('mediaSession' in navigator)) return;
+  syncSilentMediaBridge();
+  if (!state.player.current_track) return;
   const track = state.player.current_track;
   const isLive = isLiveStreamTrack(track);
   const icy = (state.player.stream_title || '').trim();
